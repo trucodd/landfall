@@ -1,61 +1,171 @@
 modules:
-  jira:command:
-    - key: landfall-modal-command-with-shortcut
-      title: landfall
-      shortcut: e t
-      target:
-        resource: main
-        render: native
+  function:
+    - key: landfall-dispatch
+      handler: index.dispatch
+  rovo:agent:
+    - key: landfall-orchestrator
+      name: Landfall
+      description: >
+        Assignable delivery agent: assembles Teamwork Graph context,
+        runs a deterministic pre-flight gate, executes approved writes
+        across Jira and Confluence, and keeps a reversible
+        audit ledger.
+      prompt: resource:landfall-prompt;landfall.md
+      conversationStarters:
+        - Land the current ticket
+        - Run pre-flight on this issue
+        - Show the last run's ledger
+        - Roll back the last run
+      actions:
+        - assemble-context
+        - preflight-check
+        - get-plan
+        - execute-plan
+        - rollback-run
+        - get-ledger
+      skills:
+        - land-a-feature
+        - release-readiness-review
+        - close-an-epic
+  action:
+    - key: assemble-context
+      name: Assemble context bundle
+      function: landfall-dispatch
+      actionVerb: GET
+      description: >
+        Assemble the Teamwork Graph context bundle for the current
+        issue: goals, specs, dependency closure, repositories and PRs,
+        owners and recent decisions. Read-only.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: Optional override; defaults to context issueKey.
+    - key: preflight-check
+      name: Run pre-flight checks
+      function: landfall-dispatch
+      actionVerb: GET
+      description: >
+        Evaluate the typed action plan against the deterministic
+        policy engine and return GO, CONDITIONAL GO or NO-GO with
+        itemized findings. Never mutates state.
+      inputs: {}
+    - key: get-plan
+      name: Get drafted plan
+      function: landfall-dispatch
+      actionVerb: GET
+      description: >
+        Return the drafted typed action plan with dry-run diffs for
+        each planned write.
+      inputs: {}
+    - key: execute-plan
+      name: Execute approved plan
+      function: landfall-dispatch
+      actionVerb: UPDATE
+      description: >
+        Execute a plan that is GO or CONDITIONAL GO AND carries a
+        human approval signature. Runs as an async saga with
+        idempotency keys and pre-registered compensations.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: true
+          description: The id of the run whose plan should be executed.
+    - key: rollback-run
+      name: Roll back a run
+      function: landfall-dispatch
+      actionVerb: UPDATE
+      description: >
+        Execute the LIFO compensation stack for a completed run as a
+        new, separately-ledgered run.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: true
+          description: The id of the completed run to roll back.
+    - key: get-ledger
+      name: Read the run ledger
+      function: landfall-dispatch
+      actionVerb: GET
+      description: >
+        Return the append-only ledger rows for a run: verdicts,
+        writes, diffs, retries and compensations.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: true
+          description: The id of the run whose ledger should be returned.
+  rovo:skill:
+    - key: land-a-feature
+      source:
+        dir: skills/land-a-feature
+      dependencies:
+        tools:
+          - assemble-context
+          - preflight-check
+          - execute-plan
+    - key: release-readiness-review
+      source:
+        dir: skills/release-readiness-review
+      dependencies:
+        tools:
+          - assemble-context
+          - preflight-check
+          - get-ledger
+    - key: close-an-epic
+      source:
+        dir: skills/close-an-epic
+      dependencies:
+        tools:
+          - assemble-context
+          - preflight-check
+          - rollback-run
   jira:issuePanel:
-    - key: mission-control
-      resource: mission-control-ui/entry
+    - key: landfall-mission-control
+      resource: mission-control-ui
       resolver:
-        function: resolver
+        function: landfall-dispatch
       render: native
       title: Landfall Mission Control
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
-  rovo:agent:
-    - key: landfall-agent
-      name: Hello world agent
-      description: An agent for testing Forge agent functionality
-      prompt: >
-        You are a simple agent that helps Forge developers build their first
-        Rovo agent.
-
-        You can create Forge logs by using the landfall-agent-logger action.
-
-        If the user hasn't provided a message when they ask you to create a log
-        ask them to provide one.
-      conversationStarters:
-        - Log a message to Forge logs
-      actions:
-        - landfall-agent-logger
-  action:
-    - key: landfall-agent-logger
-      name: Log a message
-      function: resolver-2
-      actionVerb: GET
-      description: When a user asks to log a message, this action logs the message to
-        the Forge logs.
-      inputs:
-        message:
-          title: Message
-          type: string
-          required: true
-          description: The message that the user has requested be logged to Forge logs
-  function:
-    - key: resolver
-      handler: mission-control.handler
-    - key: resolver-2
-      handler: landfall-agent.messageLogger
+  confluence:contentAction:
+    - key: landfall-spec-sync
+      resource: spec-sync-ui
+      resolver:
+        function: landfall-dispatch
+      render: native
+      title: Sync spec with Landfall
 resources:
-  - key: main
-    path: src/frontend/index.jsx
   - key: mission-control-ui
-    path: src/frontend/mission-control-ui
-    entry:
-      entry: mission-control.jsx
+    path: src/frontend/mission-control/index.jsx
+  - key: spec-sync-ui
+    path: src/frontend/spec-sync/index.jsx
+  - key: landfall-prompt
+    path: prompts
 app:
   runtime:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/a85a52f8-567d-4d1f-9b30-55c1ef8abf21
+  rovo:
+    tag: landfall
+    description: >
+      Bounded autonomous delivery agent with deterministic
+      pre-flight and reversible writes.
+    keywords:
+      - delivery-agent
+      - pre-flight
+permissions:
+  scopes:
+    - read:graph:issue:jira
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:goal:atlassian
+    - read:jira-work
+    - write:jira-work
+    - read:content-details:confluence
+    - write:confluence-content
+    - storage:app
