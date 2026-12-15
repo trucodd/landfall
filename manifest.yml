@@ -1,0 +1,61 @@
+modules:
+  jira:command:
+    - key: landfall-modal-command-with-shortcut
+      title: landfall
+      shortcut: e t
+      target:
+        resource: main
+        render: native
+  jira:issuePanel:
+    - key: mission-control
+      resource: mission-control-ui/entry
+      resolver:
+        function: resolver
+      render: native
+      title: Landfall Mission Control
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+    - key: landfall-agent
+      name: Hello world agent
+      description: An agent for testing Forge agent functionality
+      prompt: >
+        You are a simple agent that helps Forge developers build their first
+        Rovo agent.
+
+        You can create Forge logs by using the landfall-agent-logger action.
+
+        If the user hasn't provided a message when they ask you to create a log
+        ask them to provide one.
+      conversationStarters:
+        - Log a message to Forge logs
+      actions:
+        - landfall-agent-logger
+  action:
+    - key: landfall-agent-logger
+      name: Log a message
+      function: resolver-2
+      actionVerb: GET
+      description: When a user asks to log a message, this action logs the message to
+        the Forge logs.
+      inputs:
+        message:
+          title: Message
+          type: string
+          required: true
+          description: The message that the user has requested be logged to Forge logs
+  function:
+    - key: resolver
+      handler: mission-control.handler
+    - key: resolver-2
+      handler: landfall-agent.messageLogger
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+  - key: mission-control-ui
+    path: src/frontend/mission-control-ui
+    entry:
+      entry: mission-control.jsx
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/a85a52f8-567d-4d1f-9b30-55c1ef8abf21
