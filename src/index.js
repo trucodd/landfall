@@ -1,8 +1,28 @@
-// Shared dispatcher for the Landfall actions.
-// All action keys route to this single function (context.moduleKey pattern).
-// The manifest's function entry is: key: landfall-dispatch, handler: index.dispatch
+﻿// Shared dispatcher for the Landfall actions.
+//
+// One function module routes every action key. Forge passes two arguments to a
+// function: the invocation payload and a context object. Rovo action modules
+// identify themselves in `context.moduleKey`; UI Kit `invoke()` calls wrap the
+// payload in `payload.call.payload`. Both shapes are handled below [S40].
 
-export function dispatch(actionKey, input) {
+import { getLedger, seedSyntheticRun } from './resolvers/ledger';
+
+function readAction(payload, context) {
+  if (typeof payload === 'string') {
+    return { actionKey: payload, input: context || {} };
+  }
+
+  const body = payload?.call?.payload || payload || {};
+  const moduleKey = context?.moduleKey || body.moduleKey;
+  return {
+    actionKey: body.actionKey || moduleKey || payload?.call?.functionKey,
+    input: body.input || body,
+  };
+}
+
+export async function dispatch(payload = {}, context = {}) {
+  const { actionKey, input } = readAction(payload, context);
+
   switch (actionKey) {
     case 'assemble-context':
       return { ok: true, action: 'assemble-context', input: input || {} };
@@ -15,7 +35,10 @@ export function dispatch(actionKey, input) {
     case 'rollback-run':
       return { ok: false, action: 'rollback-run', reason: 'requires human approval' };
     case 'get-ledger':
-      return { ok: true, action: 'get-ledger', rows: [] };
+      return { ok: true, action: 'get-ledger', ...(await getLedger(input)) };
+    // Dev-only acceptance hook for P2-2; not exposed as a Rovo action.
+    case 'seed-synthetic-run':
+      return { ok: true, action: 'seed-synthetic-run', ...(await seedSyntheticRun(input)) };
     default:
       throw new Error(`Unknown action: ${actionKey}`);
   }

@@ -2,6 +2,21 @@ modules:
   function:
     - key: landfall-dispatch
       handler: index.dispatch
+    # Phase 2: applies the ledger schema. Forge SQL DDL must run from a
+    # scheduled/consumer function, never from a request-time resolver [S37].
+    - key: landfall-ledger-schema
+      handler: resolvers/ledger-schema.runMigration
+  # Phase 2: one SQL database per app installation [S37]. Adding this module
+  # to an installed app triggers a major version upgrade and admin consent.
+  sql:
+    - key: landfall-ledger-db
+      engine: mysql
+  # Phase 2: Forge retries pending/failed DDL operations on this hourly run,
+  # so the ledger schema converges without an operator action [S37].
+  scheduledTrigger:
+    - key: landfall-ledger-schema-sync
+      function: landfall-ledger-schema
+      interval: hour
   rovo:agent:
     - key: landfall-orchestrator
       name: Landfall
