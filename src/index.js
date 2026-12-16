@@ -32,7 +32,7 @@ function readAction(payload, context) {
   }
 
   const body = payload?.call?.payload || payload || {};
-  const moduleKey = context?.moduleKey || body.moduleKey;
+  const moduleKey = context?.moduleKey || payload?.context?.moduleKey || body.moduleKey;
   return {
     actionKey: body.actionKey || moduleKey || payload?.call?.functionKey,
     input: body.input || body,
@@ -58,8 +58,10 @@ async function readJson(key) {
 }
 
 async function loadBundleForPreflight(input, payload, context) {
-  if (input.runId) {
-    const stored = await kvs.get(`lf:bundle:${input.runId}`);
+  const acct = accountIdFrom(payload, context);
+  const runId = input.runId || (acct ? parseKvs(await kvs.get(`lf:latestRun:${acct}`)) : null);
+  if (runId) {
+    const stored = await kvs.get(`lf:bundle:${runId}`);
     if (stored) return parseKvs(stored);
   }
   // No snapshot yet: assemble one. This is a storage write only, not a
@@ -93,6 +95,8 @@ export async function dispatch(payload = {}, context = {}) {
         issueAri: input.issueAri,
         runId: input.runId,
       });
+      const acct = accountIdFrom(payload, context);
+      if (acct) await kvs.set(`lf:latestRun:${acct}`, JSON.stringify(bundle.runId));
       return { ok: true, action: 'assemble-context', bundle };
     }
 
@@ -219,3 +223,5 @@ export async function dispatch(payload = {}, context = {}) {
       throw new Error(`Unknown action: ${actionKey}`);
   }
 }
+
+

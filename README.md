@@ -268,6 +268,48 @@ enable Custom merge checks). It is intentionally not added to this manifest.
 3. Confirm the issue fields/transition/comment and the Confluence spec page
    are restored to their pre-run state.
 
+## Phase 7 - Skills review and Mode B (documented only)
+
+Phase 7 hardens the Rovo packaging without changing the zero-egress runtime.
+
+- **P7-1 (skills):** three `rovo:skill` modules are declared in
+  `manifest.yml` (`land-a-feature`, `release-readiness-review`,
+  `close-an-epic`). Each has a `SKILL.md` under `skills/<name>/` with
+  frontmatter `name`/`description`, is well under the 500-line body limit,
+  and the skill name is <= 55 characters. `app.rovo` metadata is set (tag,
+  description, keywords) as required for apps that define `rovo:skill`.
+- **P7-2 (Mode B, not deployed):** Landfall ships as Mode A (in-product
+  `rovo:agent` + actions + skills, zero egress). Mode B would host the agent
+  brain remotely via `rovo:agentConnector`; it is **not** added to the
+  submitted manifest so the zero-egress build is unchanged.
+
+### Mode B manifest snippet (illustrative, not deployed)
+
+```yaml
+modules:
+  rovo:agentConnector:
+    - key: landfall-connector
+      name: Landfall Connector
+      description: Remote agent brain for Landfall (Mode B only).
+      # endpoint/prompt/callback configuration per Forge agentConnector docs.
+      # Requires a remote backend; adds egress and user-token handling.
+permissions:
+  scopes:
+    - read:app-user-token   # Mode B only: pass user token to remote backend
+```
+
+### Mode B timeout envelope (documented)
+
+| Surface | Limit |
+|---|---:|
+| Agent connector sync invocation | 55 s hard stop |
+| Agent connector streaming | 900 s |
+| Chat session | 30 min |
+| Work item | 60 min |
+
+The submitted build remains Mode A only: no `rovo:agentConnector` module, no
+`read:app-user-token` scope, and no external egress.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.
