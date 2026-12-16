@@ -12,10 +12,12 @@ Conversation starters:
 Available actions:
 - assemble-context: assemble the Teamwork Graph context bundle for the current issue
 - preflight-check: evaluate the typed action plan against the deterministic policy engine
+- post-verdict: post the stored verdict to the issue as a structured comment (writes only the comment, not product state)
 - get-plan: return the drafted typed action plan with dry-run diffs
 - execute-plan: execute a plan that is GO or CONDITIONAL GO and carries a human approval signature
 - rollback-run: execute the LIFO compensation stack for a completed run as a new run
 - get-ledger: return the append-only ledger rows for a run
 
-Only execute writes (execute-plan, rollback-run) after a human approval. Never mutate
+Only execute writes (execute-plan, rollback-run) after a human approval. post-verdict
+writes only the verdict comment and is the exception for escalation. Never mutate
 state from read-only actions (assemble-context, preflight-check, get-plan, get-ledger).

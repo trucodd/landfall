@@ -34,6 +34,7 @@ modules:
       actions:
         - assemble-context
         - preflight-check
+        - post-verdict
         - get-plan
         - execute-plan
         - rollback-run
@@ -66,6 +67,20 @@ modules:
         policy engine and return GO, CONDITIONAL GO or NO-GO with
         itemized findings. Never mutates state.
       inputs: {}
+    - key: post-verdict
+      name: Post verdict to issue
+      function: landfall-dispatch
+      actionVerb: CREATE
+      description: >
+        Write the stored pre-flight verdict to the Jira issue as a
+        structured ADF comment with itemised findings and typed
+        recovery actions. Idempotent per run and verdict.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: true
+          description: The run whose stored verdict should be posted.
     - key: get-plan
       name: Get drafted plan
       function: landfall-dispatch

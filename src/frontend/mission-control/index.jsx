@@ -5,6 +5,7 @@ import ForgeReconciler, {
   SectionMessage,
   Stack,
   Text,
+  useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -12,8 +13,13 @@ const SELFTEST_RUN_ID = 'lfl-synthetic-1';
 const SELFTEST_ISSUE_ARI = 'ari:cloud:jira::issue/DEMO-1';
 
 export function MissionControl() {
+  const productContext = useProductContext();
+  const issueKey = productContext?.extension?.issue?.key || null;
+
   const [status, setStatus] = useState('Ready.');
   const [bundle, setBundle] = useState(null);
+  const [verdict, setVerdict] = useState(null);
+  const [posted, setPosted] = useState(null);
 
   const runLedgerSelfTest = async () => {
     setStatus('Running ledger self-test...');
@@ -35,7 +41,7 @@ export function MissionControl() {
     try {
       const result = await invoke('landfall-dispatch', {
         actionKey: 'assemble-context',
-        input: {},
+        input: { issueKey },
       });
       setBundle(result.bundle);
       setStatus(`Bundle captured for run ${result.bundle.runId}.`);
@@ -45,9 +51,30 @@ export function MissionControl() {
     }
   };
 
-  // A DATA_POLICY finding is rendered as a visible warning. Atlassian's guide
-  // explicitly recommends telling users that results may be incomplete
-  // because of their organisation's policy, not the app itself [S60].
+  const runPreflight = async () => {
+    setStatus('Running deterministic pre-flight...');
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'preflight-check',
+        input: bundle ? { runId: bundle.runId, issueKey } : { issueKey },
+      });
+      setVerdict(result.verdict);
+
+      const comment = await invoke('landfall-dispatch', {
+        actionKey: 'post-verdict',
+        input: { runId: result.verdict.runId },
+      });
+      setPosted(comment);
+      setStatus(
+        `Pre-flight ${result.verdict.band} (${result.verdict.score}/100); ` +
+        `comment ${comment.posted ? 'posted' : comment.replayed ? 'already present' : 'not posted'}.`
+      );
+    } catch (error) {
+      console.error('Landfall pre-flight failed:', error.message);
+      setStatus(`Pre-flight error: ${error.message}`);
+    }
+  };
+
   const policyFinding = bundle?.findings?.find((item) => item.check === 'DATA_POLICY');
   const policyBlocked = policyFinding?.anyContentBlocked === true;
 
@@ -55,10 +82,11 @@ export function MissionControl() {
     <Stack>
       <Heading>Mission Control</Heading>
       <Text>
-        Context bundle, GO score, plan diff, approval card and ledger for the
-        current issue.
+        Context bundle, GO score, plan diff, approval card and ledger for{' '}
+        {issueKey || 'the current issue'}.
       </Text>
       <Button onClick={assembleContext}>Assemble context</Button>
+      <Button onClick={runPreflight}>Run pre-flight</Button>
       <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
       <Text>{status}</Text>
 
@@ -94,6 +122,41 @@ export function MissionControl() {
               </Text>
             </SectionMessage>
           )}
+        </Stack>
+      )}
+
+      {verdict && (
+        <Stack>
+          <Heading>Pre-flight verdict</Heading>
+          <Text>{`${verdict.band} - ${verdict.score}/100`}</Text>
+          <SectionMessage
+            appearance={
+              verdict.band === 'GO'
+                ? 'success'
+                : verdict.band === 'CONDITIONAL_GO'
+                  ? 'warning'
+                  : 'error'
+            }
+          >
+            <Text>
+              {verdict.band === 'NO_GO'
+                ? 'Writes are blocked. Use the recovery actions below, then re-run pre-flight.'
+                : verdict.band === 'CONDITIONAL_GO'
+                  ? 'A human must approve each deducted check before execution.'
+                  : 'The plan passes the deterministic gate; approval is still required to execute.'}
+            </Text>
+          </SectionMessage>
+          {verdict.findings.map((item, index) => (
+            <Text key={`${item.check}-${index}`}>
+              {`${item.check} (${item.severity}, -${item.points}): ${item.summary}` +
+                (item.recovery ? ` | Recovery: ${item.recovery.kind}` : '')}
+            </Text>
+          ))}
+          <Text>
+            {posted
+              ? `Issue comment: ${posted.posted ? 'posted' : posted.replayed ? 'already present' : 'not posted'}`
+              : 'Issue comment not yet posted.'}
+          </Text>
         </Stack>
       )}
 

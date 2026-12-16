@@ -13,11 +13,17 @@
 // `/rest/api/3/data-policy` (singular). We try singular first and fall back to
 // the documented plural form on a 404, so either site version is handled.
 
-import { asUser } from '@forge/api';
+import { asUser, route } from '@forge/api';
 
-const JIRA_POLICY = '/rest/api/3/data-policy';
-const JIRA_POLICY_FALLBACK = '/rest/api/3/data-policies';
-const CONFLUENCE_POLICY = '/wiki/api/v2/data-policies';
+// Forge requires every product REST path - static or interpolated - to be
+// built with the `route` template tag. It also blocks path traversal from
+// untrusted values [S70]. These are all static setup-time constants.
+const CONFLUENCE_METADATA = route`/wiki/api/v2/data-policies/metadata`;
+const CONFLUENCE_SPACES = route`/wiki/api/v2/data-policies/spaces`;
+const JIRA_POLICY = route`/rest/api/3/data-policy`;
+const JIRA_POLICY_FALLBACK = route`/rest/api/3/data-policies`;
+const JIRA_PROJECTS = route`/rest/api/3/data-policy/project`;
+const JIRA_PROJECTS_FALLBACK = route`/rest/api/3/data-policies/project`;
 
 /** Parse a product response into JSON without throwing on an empty body. */
 async function jsonOf(response) {
@@ -68,7 +74,7 @@ export async function checkDataPolicies() {
   try {
     const metadata = await getJson(
       (path) => asUser().requestConfluence(path),
-      `${CONFLUENCE_POLICY}/metadata`
+      CONFLUENCE_METADATA
     );
     confluenceAnyBlocked = metadata?.anyContentBlocked === true;
   } catch (error) {
@@ -78,7 +84,7 @@ export async function checkDataPolicies() {
   try {
     const spaces = await getJson(
       (path) => asUser().requestConfluence(path),
-      `${CONFLUENCE_POLICY}/spaces`
+      CONFLUENCE_SPACES
     );
     blockedSpaces = blockedContainers(spaces, 'confluence-space');
   } catch (error) {
@@ -99,8 +105,8 @@ export async function checkDataPolicies() {
   try {
     const projects = await getJson(
       (path) => asUser().requestJira(path),
-      `${JIRA_POLICY}/project`,
-      `${JIRA_POLICY_FALLBACK}/project`
+      JIRA_PROJECTS,
+      JIRA_PROJECTS_FALLBACK
     );
     blockedProjects = blockedContainers(projects, 'jira-project');
   } catch (error) {

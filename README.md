@@ -139,6 +139,47 @@ a warning that results may be incomplete because of organisation policy.
 5. If a data security policy blocks a space or project, the panel shows the
    policy warning and the log contains a `DATA_POLICY` finding.
 
+## Phase 4 - Deterministic pre-flight and verdict comment
+
+Phase 4 is the separation of powers. The model proposes a plan; a **pure**
+TypeScript engine disposes. `src/preflight/engine.js` has no SDK, network or
+clock calls, so every check can be unit-tested against a fixture [S73][S67].
+
+- Hard gates: open dependency, missing spec, spec conflict, missing acceptance
+  criteria, unverified Jira write permission, budget cap (10 writes / 3
+  products), irreversible risk, organisation data-policy block and bundle
+  loss. Each carries a typed recovery action where the spec defines one.
+- Deductions: stale spec (-20), duplicate work (-20), elevated-risk writes
+  (-10 each). Bands follow the spec: GO >= 85, CONDITIONAL GO 70-84, NO_GO on
+  any hard gate or below 70. `planApproved` stays false until phase 5.
+- `src/preflight/facts.js` is the I/O boundary: it reads the live issue,
+  blocker statuses and `mypermissions` as the signed-in user. Unreadable facts
+  become `UNVERIFIED` info findings and write permissions fail closed.
+  Acceptance criteria come from the description unless `LANDFALL_AC_FIELD`
+  names a custom field. Every product REST path is built with `route` from
+  `@forge/api`, as Forge requires for both static and interpolated paths.
+  Spec freshness is currently reported as unverified:
+  the graph query returns spec ids but not `lastUpdatedAt`, and reading the
+  page REST API would need an extra `read:page:confluence` scope. The engine's
+  -20 stale-spec deduction is unit-tested and ready for that field.
+- `preflight-check` is a GET action: it evaluates and stores the verdict under
+  `lf:verdict:<runId>`. Posting it is a separate CREATE-verb action,
+  `post-verdict`, which builds an ADF comment with itemised findings and typed
+  recovery actions and is idempotent per run/band/score [S70][S73].
+
+### Verify
+
+1. `npm test` - 18 tests cover every hard gate, each deduction, the 85/70
+   boundaries and hard-gate override. This is P4-1.
+2. Deploy and open Mission Control on an issue. Click **Assemble context**,
+   then **Run pre-flight**. The panel shows band, score, findings and recovery
+   actions, and automatically posts the verdict comment to the issue (P4-2).
+3. Click **Run pre-flight** again: the comment is not duplicated. Check the
+   issue for a "Landfall pre-flight" heading with a findings list.
+4. No new scopes were needed: the existing `write:jira-work` covers the
+   comment and the graph/read scopes cover the facts. `preflight-check` stays
+   GET, so automation rules cannot write to an issue through it.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.
