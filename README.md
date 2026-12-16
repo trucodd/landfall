@@ -310,6 +310,24 @@ permissions:
 The submitted build remains Mode A only: no `rovo:agentConnector` module, no
 `read:app-user-token` scope, and no external egress.
 
+## Phase 8 - Judge install/demo packaging (operational + helpers)
+
+Phase 8 covers submission mechanics. Code changes are limited to judge/demo
+helpers; production deploy/distribution and the video/write-up are operational.
+
+- **P8-1 (production install link, operational):** deploy with
+  `forge deploy -e production`, configure Distribution/Sharing, and do **not**
+  select "Sharing within organization" (outside orgs cannot install). Share the
+  production install link and any setup steps with judges. Not executed here.
+- **P8-2 (seed/purge demo data):** Mission Control provides **Seed demo data**
+  and **Purge demo data** buttons (dispatcher hooks `seed-demo-data` /
+  `purge-demo-data`, not Rovo actions). Seed creates a clearly labelled Jira
+  issue (`[Landfall Demo] ...`, label `landfall-demo-seed`) in the current
+  project and stores its id in KVS; Purge deletes only the stored seeded
+  issue(s) and clears the marker.
+- **P8-3 (video/write-up, operational):** record a public <5 min demo video and
+  a write-up mapping the technology requirement to modules. Not created here.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.

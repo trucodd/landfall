@@ -135,6 +135,40 @@ export function MissionControl() {
     }
   };
 
+  const seedDemoData = async () => {
+    setStatus('Seeding demo data...');
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'seed-demo-data',
+        input: { issueKey },
+      });
+      console.log('Landfall demo seed:', result);
+      setStatus(result.seeded
+        ? `Seeded demo issue ${result.issues?.[0]?.key || '(created)'}.`
+        : `Seed: ${result.reason || 'no change'}.`);
+    } catch (error) {
+      console.error('Landfall demo seed failed:', error.message);
+      setStatus(`Seed error: ${error.message}`);
+    }
+  };
+
+  const purgeDemoData = async () => {
+    setStatus('Purging demo data...');
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'purge-demo-data',
+        input: {},
+      });
+      console.log('Landfall demo purge:', result);
+      setStatus(result.purged
+        ? `Purged ${result.removed || 0} seeded item(s).`
+        : `Purge: ${result.reason || `${result.remaining || 0} remaining`}.`);
+    } catch (error) {
+      console.error('Landfall demo purge failed:', error.message);
+      setStatus(`Purge error: ${error.message}`);
+    }
+  };
+
   const policyFinding = bundle?.findings?.find((item) => item.check === 'DATA_POLICY');
   const policyBlocked = policyFinding?.anyContentBlocked === true;
 
@@ -151,6 +185,8 @@ export function MissionControl() {
       <Button onClick={executePlan}>Execute plan</Button>
       <Button onClick={runRollback}>Rollback run</Button>
       <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
+      <Button onClick={seedDemoData}>Seed demo data</Button>
+      <Button onClick={purgeDemoData}>Purge demo data</Button>
       <Text>{status}</Text>
 
       {bundle && (

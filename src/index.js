@@ -25,6 +25,7 @@ import {
 } from './exec/approval.js';
 import { executePlan } from './exec/saga.js';
 import { executeRollback } from './exec/rollback.js';
+import { seedDemoData, purgeDemoData } from './demo/seed.js';
 
 function readAction(payload, context) {
   if (typeof payload === 'string') {
@@ -216,7 +217,13 @@ export async function dispatch(payload = {}, context = {}) {
     }
     case 'get-ledger':
       return { ok: true, action: 'get-ledger', ...(await getLedger(input)) };
-    // Dev-only acceptance hook for P2-2; not exposed as a Rovo action.
+    // Dev/judge hooks; not exposed as Rovo actions.
+    case 'seed-demo-data':
+      return { ok: true, action: 'seed-demo-data', ...(await seedDemoData({
+        issueKey: input.issueKey || context?.extension?.issue?.key,
+      })) };
+    case 'purge-demo-data':
+      return { ok: true, action: 'purge-demo-data', ...(await purgeDemoData()) };
     case 'seed-synthetic-run':
       return { ok: true, action: 'seed-synthetic-run', ...(await seedSyntheticRun(input)) };
     default:
