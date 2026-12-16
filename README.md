@@ -69,6 +69,76 @@ Dependencies `@forge/sql` and `@forge/kvs` were installed with npm. No new
 scopes were needed: `storage:app` was already present, and there are still no
 remotes or egress rules (zero egress).
 
+## Phase 3 - Teamwork Graph context bundle and policy pre-check
+
+Phase 3 makes `assemble-context` real. It registers a persisted Cypher query,
+assembles a typed, permission-filtered bundle as the signed-in user, snapshots
+it to KVS, and runs the tenant's data-security-policy pre-check [S30][S35][S60].
+
+### P3-1 - Register the persisted query (one-time setup)
+
+1. The query text is `src/context/landfall-dependency-closure.cypher`. It is
+   never sent at runtime; only its `queryKey` is.
+2. Open the [TWG Query Builder](https://teamwork-graph.atlassian.com/query-builder)
+   (you must be a contributor on the Forge app), validate the query with a
+   `userId` ARI parameter, and fix any relationship names the live schema
+   rejects. Record the final names here. Alternatively submit it to
+   `POST https://<site>.atlassian.net/gateway/api/twg/cypher-queries` with
+   `appId` taken from `manifest.yml`, `name: landfall-dependency-closure`, the
+   Cypher text, and `paramsSchema: [{ "name": "userId", "type": "ARI", "required": true }]`.
+3. Copy the returned `queryKey` into app config:
+   `forge variables set -e development TWG_QUERY_KEY <queryKey>`
+4. Wait about a minute for propagation. `QUERY_NOT_FOUND` during that window
+   is expected; the wrapper surfaces it as an unverified bundle finding.
+5. **Redeploy after setting the variable.** Forge snapshots variable values at
+   deploy time, so `forge variables set` alone is not picked up by an already
+   deployed function. If you are testing under `forge tunnel`, set it locally
+   instead with `$env:FORGE_USER_VAR_TWG_QUERY_KEY = '<queryKey>'` before
+   starting the tunnel - `forge variables set` does not reach the local
+   process. Without this, assembly reports `TWG_QUERY_KEY is not configured`
+   and every section shows zero rows.
+
+### P3-2 - Bundle assembly
+
+`src/context/twg.js` calls `customQuery` through
+`api.asUser().requestTeamworkGraph()` with operation name
+`lfl_DependencyClosureQuery`, 25-row pages, a four-page cap, and ~300 ms pacing.
+`src/context/bundle.js` merges the typed sections (blockers, specs, goals, PRs,
+work item, user), snapshots them to KVS as `lf:bundle:<runId>`, and records
+findings. The accountId is read from invocation context only; an empty result
+with no errors is reported as **unverified**, never as "no matches". Selecting
+only stable `id`/`__typename` fields avoids guessing object schemas; richer
+fields will be added after confirming them in the GraphQL explorer.
+
+### P3-3 - Data policy pre-check
+
+`src/context/data-policies.js` queries Confluence
+`/wiki/api/v2/data-policies/metadata` and `/spaces`, plus Jira
+`/rest/api/3/data-policy` (and `/project`), falling back to the plural
+`/data-policies` paths documented in the developer guide. The Jira guide and
+the live REST API disagree on singular vs plural, so both are tried. Blocked
+spaces/projects become a typed `DATA_POLICY` finding and Mission Control shows
+a warning that results may be incomplete because of organisation policy.
+
+### Verify
+
+1. Register the query, set `TWG_QUERY_KEY`, wait for propagation, then deploy
+   and install as in Phase 2. No new scopes were needed: the four
+   `read:graph:*` scopes and the existing product read scopes were already in
+   the manifest.
+2. Open Mission Control on a Jira issue and click **Assemble context**. The
+   panel lists row counts per section, cited source ARIs and the capture time.
+3. If the graph reports `Permission checks are temporarily unavailable`, the
+   wrapper retries transient errors three times with backoff (about 6 s in
+   total). If it still fails, check `forge logs` for the TWG trace and retry
+   after a short delay: this is a platform-side read failure, not an empty
+   bundle.
+4. Confirm rows reflect the calling user's permissions: a second user with
+   less access should see fewer or no rows, and the panel should say the
+   bundle is unverified rather than silently showing nothing.
+5. If a data security policy blocks a space or project, the panel shows the
+   policy warning and the log contains a `DATA_POLICY` finding.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.

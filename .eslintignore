@@ -1,0 +1,2 @@
+# Cypher files are setup artifacts, not JavaScript source.
+src/**/*.cypher

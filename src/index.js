@@ -5,7 +5,8 @@
 // identify themselves in `context.moduleKey`; UI Kit `invoke()` calls wrap the
 // payload in `payload.call.payload`. Both shapes are handled below [S40].
 
-import { getLedger, seedSyntheticRun } from './resolvers/ledger';
+import { getLedger, seedSyntheticRun } from './resolvers/ledger.js';
+import { assembleBundle } from './context/bundle.js';
 
 function readAction(payload, context) {
   if (typeof payload === 'string') {
@@ -24,8 +25,21 @@ export async function dispatch(payload = {}, context = {}) {
   const { actionKey, input } = readAction(payload, context);
 
   switch (actionKey) {
-    case 'assemble-context':
-      return { ok: true, action: 'assemble-context', input: input || {} };
+    // Phase 3: accountId is taken from the Forge invocation context, never
+    // from the action input. Model-extracted inputs are untrusted [S31].
+    case 'assemble-context': {
+      const accountId =
+        context?.principal?.accountId ||
+        context?.accountId ||
+        payload?.call?.context?.principal?.accountId;
+      const bundle = await assembleBundle({
+        accountId,
+        issueKey: input.issueKey || context?.extension?.issue?.key,
+        issueAri: input.issueAri,
+        runId: input.runId,
+      });
+      return { ok: true, action: 'assemble-context', bundle };
+    }
     case 'preflight-check':
       return { ok: true, action: 'preflight-check', result: 'NO-GO' };
     case 'get-plan':
