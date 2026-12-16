@@ -24,6 +24,7 @@ import {
   saveApproval,
 } from './exec/approval.js';
 import { executePlan } from './exec/saga.js';
+import { executeRollback } from './exec/rollback.js';
 
 function readAction(payload, context) {
   if (typeof payload === 'string') {
@@ -205,8 +206,10 @@ export async function dispatch(payload = {}, context = {}) {
       return { ok: result.ok, action: 'execute-plan', ...result };
     }
 
-    case 'rollback-run':
-      return { ok: false, action: 'rollback-run', reason: 'requires phase 6' };
+    case 'rollback-run': {
+      const result = await executeRollback({ runId: input.runId });
+      return { ok: result.ok, action: 'rollback-run', ...result };
+    }
     case 'get-ledger':
       return { ok: true, action: 'get-ledger', ...(await getLedger(input)) };
     // Dev-only acceptance hook for P2-2; not exposed as a Rovo action.

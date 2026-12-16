@@ -12,7 +12,7 @@
 import { asUser, route } from '@forge/api';
 import kvs from '@forge/kvs';
 
-async function bodyOf(response) {
+export async function bodyOf(response) {
   if (typeof response.text !== 'function') return null;
   const raw = await response.text();
   if (!raw) return null;
@@ -27,7 +27,7 @@ function outcome(response, extra = {}) {
   return { ok: response.ok, status: response.status, body: null, ...extra };
 }
 
-async function loadBody(response, extra = {}) {
+export async function loadBody(response, extra = {}) {
   return outcome(response, { ...extra, body: await bodyOf(response) });
 }
 
@@ -206,7 +206,7 @@ export async function updatePageSection({ pageId, diff = {}, runId }) {
     }
   );
   const result = await loadBody(response, {
-    before: { version: before.version },
+    before: { version: before.version, value: before.value },
     after: { version: newVersion },
   });
   if (!result.ok) {

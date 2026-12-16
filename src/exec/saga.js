@@ -67,6 +67,10 @@ function summarize(outcome) {
     commentId: outcome.body?.id || null,
     version: outcome.after?.version ?? null,
     simulated: Boolean(outcome.simulated),
+    // Keep the before/after state diffs so the rollback run can replay
+    // the inverse of each executed write [S73].
+    before: outcome.before ?? null,
+    after: outcome.after ?? null,
   };
 }
 

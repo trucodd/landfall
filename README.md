@@ -233,6 +233,41 @@ Phase 5 turns the typed plan into writes that cannot run without a human.
    the bundle, pass `pageId` to `get-plan` (or set the companion repo with
    `repo`); otherwise that step is reported as deferred.
 
+## Phase 6 - Rollback and merge check
+
+Phase 6 makes failed or unwanted execution reversible.
+
+- `src/exec/inverses.js` implements the inverse primitives for the four
+  site-scoped writes: restore Jira fields, revert a transition, delete the
+  execution-summary comment, and restore the prior Confluence page version
+  via the v1 "Restore content version" operation. Each call uses `asUser()` +
+  `route`.
+- `src/exec/rollback.js` (`rollback-run`) reads the original run's ledger,
+  selects the `WRITE_OK` rows in reverse sequence order (LIFO), and applies
+  the matching inverse for each step. It appends `ROLLED_BACK` rows to the
+  **original** run's ledger and records `COMPENSATION` rows in a new
+  rollback run (`<runId>-rb`) so the reversal is auditable without erasing
+  history [S73].
+- Mission Control exposes a **Rollback run** button; the dispatcher routes
+  `rollback-run` to the saga.
+
+### P6-2 (merge check) note
+
+The blueprint's P6-2 is a Bitbucket custom merge check that blocks a PR
+until pre-flight evidence is recorded. Bitbucket workspace scopes cannot be
+mixed with Jira/Confluence site scopes in one manifest, so this check belongs
+in the separate Bitbucket companion app (and requires a workspace admin to
+enable Custom merge checks). It is intentionally not added to this manifest.
+
+### Verify
+
+1. Execute an approved plan (Phase 5) so the run has `WRITE_OK` rows.
+2. Click **Rollback run** (or call `rollback-run` with the run id). The
+   rollback creates a new run `<runId>-rb` with `COMPENSATION` rows, and the
+   original run's ledger gains `ROLLED_BACK` rows in LIFO order.
+3. Confirm the issue fields/transition/comment and the Confluence spec page
+   are restored to their pre-run state.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.

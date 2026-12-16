@@ -23,6 +23,7 @@ export function MissionControl() {
   const [plan, setPlan] = useState(null);
   const [approval, setApproval] = useState(null);
   const [execution, setExecution] = useState(null);
+  const [rollback, setRollback] = useState(null);
 
   const runLedgerSelfTest = async () => {
     setStatus('Running ledger self-test...');
@@ -119,6 +120,21 @@ export function MissionControl() {
     }
   };
 
+  const runRollback = async () => {
+    setStatus('Executing rollback run...');
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'rollback-run',
+        input: { runId },
+      });
+      setRollback(result);
+      setStatus(`Rollback run ${result.runId}: reversed ${result.reversed} write(s).`);
+    } catch (error) {
+      console.error('Landfall rollback failed:', error.message);
+      setStatus(`Rollback error: ${error.message}`);
+    }
+  };
+
   const policyFinding = bundle?.findings?.find((item) => item.check === 'DATA_POLICY');
   const policyBlocked = policyFinding?.anyContentBlocked === true;
 
@@ -133,6 +149,7 @@ export function MissionControl() {
       <Button onClick={runPreflight}>Run pre-flight</Button>
       <Button onClick={approvePlan}>Approve plan</Button>
       <Button onClick={executePlan}>Execute plan</Button>
+      <Button onClick={runRollback}>Rollback run</Button>
       <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
       <Text>{status}</Text>
 
@@ -225,6 +242,13 @@ export function MissionControl() {
               appearance={execution.ok ? 'success' : 'warning'}
             >
               <Text>{`Execution ${execution.state}: ${(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}`}</Text>
+            </SectionMessage>
+          )}
+          {rollback && (
+            <SectionMessage
+              appearance={rollback.ok ? 'success' : 'warning'}
+            >
+              <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
             </SectionMessage>
           )}
         </Stack>
