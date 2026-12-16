@@ -20,6 +20,9 @@ export function MissionControl() {
   const [bundle, setBundle] = useState(null);
   const [verdict, setVerdict] = useState(null);
   const [posted, setPosted] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [approval, setApproval] = useState(null);
+  const [execution, setExecution] = useState(null);
 
   const runLedgerSelfTest = async () => {
     setStatus('Running ledger self-test...');
@@ -65,13 +68,54 @@ export function MissionControl() {
         input: { runId: result.verdict.runId },
       });
       setPosted(comment);
+
+      const drafted = await invoke('landfall-dispatch', {
+        actionKey: 'get-plan',
+        input: { runId: result.verdict.runId },
+      });
+      setPlan(drafted.plan);
+      setApproval(null);
+      setExecution(null);
       setStatus(
         `Pre-flight ${result.verdict.band} (${result.verdict.score}/100); ` +
-        `comment ${comment.posted ? 'posted' : comment.replayed ? 'already present' : 'not posted'}.`
+        `comment ${comment.posted ? 'posted' : comment.replayed ? 'already present' : 'not posted'}; ` +
+        `${drafted.plan.writes.length} writes planned.`
       );
     } catch (error) {
       console.error('Landfall pre-flight failed:', error.message);
       setStatus(`Pre-flight error: ${error.message}`);
+    }
+  };
+
+  const runId = plan?.runId || verdict?.runId || bundle?.runId || null;
+
+  const approvePlan = async () => {
+    setStatus('Signing single-use approval...');
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'approve-plan',
+        input: { runId },
+      });
+      setApproval(result.approval);
+      setStatus(`Approval ${result.approval.state}; expires ${result.approval.control.expiresAt}.`);
+    } catch (error) {
+      console.error('Landfall approval failed:', error.message);
+      setStatus(`Approval error: ${error.message}`);
+    }
+  };
+
+  const executePlan = async () => {
+    setStatus('Executing approved plan...');
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'execute-plan',
+        input: { runId },
+      });
+      setExecution(result);
+      setStatus(`Execution ${result.state}: ${(result.results || []).map((step) => step.state).join(', ')}.`);
+    } catch (error) {
+      console.error('Landfall execution failed:', error.message);
+      setStatus(`Execution error: ${error.message}`);
     }
   };
 
@@ -87,6 +131,8 @@ export function MissionControl() {
       </Text>
       <Button onClick={assembleContext}>Assemble context</Button>
       <Button onClick={runPreflight}>Run pre-flight</Button>
+      <Button onClick={approvePlan}>Approve plan</Button>
+      <Button onClick={executePlan}>Execute plan</Button>
       <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
       <Text>{status}</Text>
 
@@ -157,6 +203,30 @@ export function MissionControl() {
               ? `Issue comment: ${posted.posted ? 'posted' : posted.replayed ? 'already present' : 'not posted'}`
               : 'Issue comment not yet posted.'}
           </Text>
+        </Stack>
+      )}
+
+      {plan && (
+        <Stack>
+          <Heading>Action plan</Heading>
+          <Text>{plan.summary}</Text>
+          {plan.writes.map((step) => (
+            <Text key={step.seq}>
+              {`${step.seq}. ${step.type} (${step.product}, ${step.risk})` +
+                (step.deferred ? ` - deferred: ${step.deferReason}` : '')}
+            </Text>
+          ))}
+          <Text>
+            Approval: {approval ? approval.state : 'not signed'} | single-use:{' '}
+            {approval ? String(approval.control.singleUse) : 'n/a'}
+          </Text>
+          {execution && (
+            <SectionMessage
+              appearance={execution.ok ? 'success' : 'warning'}
+            >
+              <Text>{`Execution ${execution.state}: ${(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}`}</Text>
+            </SectionMessage>
+          )}
         </Stack>
       )}
 

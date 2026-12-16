@@ -180,6 +180,59 @@ clock calls, so every check can be unit-tested against a fixture [S73][S67].
    comment and the graph/read scopes cover the facts. `preflight-check` stays
    GET, so automation rules cannot write to an issue through it.
 
+## Phase 5 - Approval-gated bounded execution
+
+Phase 5 turns the typed plan into writes that cannot run without a human.
+
+- `src/exec/approval.js` builds an approval card with all six elements the spec
+  requires (intent, actions, scope, risk, evidence, control). It is single-use,
+  expires in 15 minutes, and its HMAC signature is bound to the requesting
+  user's accountId from Forge context **and** to the plan scope [S31][S73].
+- `approve-plan` signs the stored plan. `execute-plan` verifies the signature;
+  with no valid signature it performs **no writes** but appends a `WRITE_BLOCKED`
+  audit row (a NO_GO verdict produces `NO_GO_BLOCK`) [P5-1].
+- `src/exec/saga.js` enforces the per-state allowlist from Section 5.3: only
+  the `EXECUTING` state may invoke a write primitive, deferred steps are
+  ledger-only bookkeeping in that state, and no state may mutate the plan
+  after `COMPLETED`. It also registers each inverse in the ledger before the
+  forward write, derives one HMAC idempotency key per logical step above the
+  retry loop, replays stored outcomes instead of double-writing, and records
+  every retriable 429/502/503/504 attempt with the same key [S36][S73].
+- `src/exec/writes.js` re-checks the run state before dispatching each write
+  primitive (defense in depth behind the saga allowlist). It implements the
+  site-scoped writes: Jira field update, transition, execution-summary
+  comment, and Confluence spec-section update with a version bump. The
+  Confluence update uses the v2 API
+  (`PUT /wiki/api/v2/pages/{id}` with `version.number = current + 1`)
+  because the v1 content PUT has been removed (HTTP 410). The read prefers
+  the v2 API (`GET /wiki/api/v2/pages/{id}?body-format=storage`) and falls
+  back to the v1 content GET, which still works on some sites. Each uses
+  `asUser()` + `route`.
+- The full six-write plan includes Bitbucket branch and draft PR steps, but
+  they are marked **deferred**: Forge forbids Bitbucket workspace scopes in a
+  manifest that also has Jira/Confluence site scopes, so they belong in the
+  separate companion app [S73]. They appear in the plan and ledger as
+  `WRITE_DEFERRED`, not as silent omissions.
+
+### Verify
+
+1. `npm test` - 26 tests, including approval expiry, wrong user, consumption,
+   scope tampering and the per-state allowlist.
+2. Assemble context, run pre-flight, then click **Approve plan** and
+   **Execute plan**. A plan executed without approval shows `AWAITING_APPROVAL`
+   and a `WRITE_BLOCKED` row in `lf_ledger_events`.
+3. Re-click **Execute plan**: stored outcomes replay (`REPLAY` rows), so no
+   duplicate comments, field updates or page versions are created [P5-3].
+4. To reproduce the demo's rate-limit beat, set
+   `forge variables set -e development LANDFALL_FORCE_429_STEP update-page-section`,
+   redeploy, and execute. The first Confluence attempt returns a simulated
+   429; the saga retries with the same key and the ledger shows `RETRIED` with
+   the attempt number and `WRITE_OK` afterwards [S65][P5-4]. Unset the variable
+   and redeploy when finished.
+5. No new scopes were added in Phase 5. If the spec page id is not present in
+   the bundle, pass `pageId` to `get-plan` (or set the companion repo with
+   `repo`); otherwise that step is reported as deferred.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.

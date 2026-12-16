@@ -1,18 +1,5 @@
-// Stage 2 - Typed Context Bundle assembly.
-//
-// The bundle is the immutable snapshot every later claim cites. This module
-// combines the permission-filtered Teamwork Graph traversal with the tenant's
-// data-security-policy check, records typed findings instead of adjudicating
-// them, and stores the snapshot in Forge KVS under a run-scoped key so the
-// ledger can later replay exactly what the agent saw [S73][S31].
-//
-// Two rules matter most here:
-//   * accountId comes from the invocation context only (never from action
-//     inputs), because model-extracted inputs are untrusted [S31];
-//   * an empty graph result with no errors is a finding to verify, never a
-//     statement that no related work exists [S35][S56].
-
-import crypto from 'node:crypto';
+﻿import crypto from 'node:crypto';
+import { asUser, route } from '@forge/api';
 import kvs from '@forge/kvs';
 import { fetchContextBundle } from './twg.js';
 import { checkDataPolicies } from './data-policies.js';
@@ -32,11 +19,36 @@ async function readKvs(key) {
   return typeof value === 'string' ? JSON.parse(value) : value;
 }
 
-/**
- * Compare with the previous snapshot for this issue. A section that used to
- * have rows and is now empty is a loss-of-context finding, which pre-flight
- * will hard-gate on rather than trusting the thinner bundle [S35][S73].
- */
+async function fetchLinkedSpecs(issueKey) {
+  if (!issueKey) return [];
+  try {
+    const res = await asUser().requestJira(
+      route`/rest/api/3/issue/${issueKey}/remotelink`
+    );
+    if (!res?.ok) return [];
+    const links = await res.json();
+    if (!Array.isArray(links)) return [];
+    return links
+      .filter(
+        (link) =>
+          link?.application?.type === 'com.atlassian.confluence' ||
+          /\/wiki\//i.test(link?.object?.url || '')
+      )
+      .map((link) => {
+        const url = link?.object?.url || '';
+        const match =
+          url.match(/\/pages\/(\d+)/) ||
+          (link?.globalId || '').match(/pageId=(\d+)/);
+        const id = match
+          ? `ari:cloud:confluence::page/${match[1]}`
+          : url || `remotelink:${link.id}`;
+        return { id, type: 'ConfluencePage', title: link?.object?.title || null, url };
+      });
+  } catch (error) {
+    return [];
+  }
+}
+
 function lostSectionFinding(previous, sections) {
   if (!previous?.sections) return null;
   const lost = Object.keys(previous.sections).filter(
@@ -65,8 +77,6 @@ export async function assembleBundle({
   const effectiveRunId = runId || `lfl-ctx-${crypto.randomUUID()}`;
   const queryKey = process.env.TWG_QUERY_KEY;
 
-  // A read failure is captured as a finding instead of aborting assembly: the
-  // UI must be able to show "empty with errors" as a distinct state [S56].
   let graph;
   try {
     graph = await fetchContextBundle(accountId, queryKey);
@@ -85,6 +95,19 @@ export async function assembleBundle({
 
   const policy = await checkDataPolicies();
   const sections = { ...EMPTY_SECTIONS, ...graph.sections };
+  const sources = [...(graph.sources || [])];
+
+  if (sections.specs.length === 0 && issueKey) {
+    const linkedSpecs = await fetchLinkedSpecs(issueKey);
+    linkedSpecs.forEach((spec) => {
+      if (!sections.specs.some((seen) => seen.id === spec.id)) {
+        sections.specs.push(spec);
+      }
+      if (spec.id && !sources.includes(spec.id)) {
+        sources.push(spec.id);
+      }
+    });
+  }
 
   const findings = [];
   if (graph.error) {
@@ -106,8 +129,6 @@ export async function assembleBundle({
     });
   }
 
-  // The "last snapshot" pointer is not part of the immutable run snapshot;
-  // it only lets the next run detect a silent loss of sections.
   const lastKey = issueKey ? `lf:bundle:last:${issueKey}` : null;
   const previous = lastKey ? await readKvs(lastKey) : null;
   const loss = lostSectionFinding(previous, sections);
@@ -118,21 +139,18 @@ export async function assembleBundle({
   const snapshot = {
     runId: effectiveRunId,
     capturedAt: new Date().toISOString(),
-    accountId, // from context, not a caller-supplied input [S31]
+    accountId,
     issueKey: issueKey || null,
     issueAri: issueAri || null,
     sections,
-    sources: graph.sources,
+    sources,
     pageCount: graph.pages,
-    empty: graph.empty,
+    empty: graph.empty && sections.specs.length === 0,
     unverified: Boolean(graph.unverified || policy.unverified || loss),
-    // Typed conflict detection (spec vs newer decision record) will be added
-    // once the object fields it compares are confirmed in the TWG explorer.
     conflict: null,
     findings,
   };
 
-  // Immutable, run-scoped snapshot for replay by pre-flight and the ledger.
   await kvs.set(`lf:bundle:${effectiveRunId}`, JSON.stringify(snapshot));
   if (lastKey) {
     await kvs.set(

@@ -21,10 +21,9 @@ modules:
     - key: landfall-orchestrator
       name: Landfall
       description: >
-        Assignable delivery agent: assembles Teamwork Graph context,
-        runs a deterministic pre-flight gate, executes approved writes
-        across Jira and Confluence, and keeps a reversible
-        audit ledger.
+        Assignable delivery agent: assembles Teamwork Graph context, runs a
+        deterministic pre-flight gate, executes approved writes across Jira and
+        Confluence, and keeps a reversible audit ledger.
       prompt: resource:landfall-prompt;landfall.md
       conversationStarters:
         - Land the current ticket
@@ -36,6 +35,7 @@ modules:
         - preflight-check
         - post-verdict
         - get-plan
+        - approve-plan
         - execute-plan
         - rollback-run
         - get-ledger
@@ -49,9 +49,9 @@ modules:
       function: landfall-dispatch
       actionVerb: GET
       description: >
-        Assemble the Teamwork Graph context bundle for the current
-        issue: goals, specs, dependency closure, repositories and PRs,
-        owners and recent decisions. Read-only.
+        Assemble the Teamwork Graph context bundle for the current issue: goals,
+        specs, dependency closure, repositories and PRs, owners and recent
+        decisions. Read-only.
       inputs:
         issueKey:
           title: Issue key
@@ -63,18 +63,18 @@ modules:
       function: landfall-dispatch
       actionVerb: GET
       description: >
-        Evaluate the typed action plan against the deterministic
-        policy engine and return GO, CONDITIONAL GO or NO-GO with
-        itemized findings. Never mutates state.
+        Evaluate the typed action plan against the deterministic policy engine
+        and return GO, CONDITIONAL GO or NO-GO with itemized findings. Never
+        mutates state.
       inputs: {}
     - key: post-verdict
       name: Post verdict to issue
       function: landfall-dispatch
       actionVerb: CREATE
       description: >
-        Write the stored pre-flight verdict to the Jira issue as a
-        structured ADF comment with itemised findings and typed
-        recovery actions. Idempotent per run and verdict.
+        Write the stored pre-flight verdict to the Jira issue as a structured
+        ADF comment with itemised findings and typed recovery actions.
+        Idempotent per run and verdict.
       inputs:
         runId:
           title: Run id
@@ -86,17 +86,45 @@ modules:
       function: landfall-dispatch
       actionVerb: GET
       description: >
-        Return the drafted typed action plan with dry-run diffs for
-        each planned write.
-      inputs: {}
+        Return the drafted typed action plan with dry-run diffs for each planned
+        write.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: false
+          description: Build the plan for this run's stored verdict and bundle.
+        pageId:
+          title: Spec page id
+          type: string
+          required: false
+          description: Optional Confluence page id for the spec section write.
+        repo:
+          title: Bitbucket repository
+          type: string
+          required: false
+          description: Optional companion-app repository identifier.
+    - key: approve-plan
+      name: Approve the plan
+      function: landfall-dispatch
+      actionVerb: UPDATE
+      description: >
+        Sign a single-use approval for this exact plan. The signature is bound
+        to the requesting user, the plan scope and a 15-minute expiry.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: true
+          description: The run whose plan should be approved.
     - key: execute-plan
       name: Execute approved plan
       function: landfall-dispatch
       actionVerb: UPDATE
       description: >
-        Execute a plan that is GO or CONDITIONAL GO AND carries a
-        human approval signature. Runs as an async saga with
-        idempotency keys and pre-registered compensations.
+        Execute a plan that is GO or CONDITIONAL GO AND carries a human approval
+        signature. Runs as an async saga with idempotency keys and
+        pre-registered compensations.
       inputs:
         runId:
           title: Run id
@@ -108,8 +136,8 @@ modules:
       function: landfall-dispatch
       actionVerb: UPDATE
       description: >
-        Execute the LIFO compensation stack for a completed run as a
-        new, separately-ledgered run.
+        Execute the LIFO compensation stack for a completed run as a new,
+        separately-ledgered run.
       inputs:
         runId:
           title: Run id
@@ -121,8 +149,8 @@ modules:
       function: landfall-dispatch
       actionVerb: GET
       description: >
-        Return the append-only ledger rows for a run: verdicts,
-        writes, diffs, retries and compensations.
+        Return the append-only ledger rows for a run: verdicts, writes, diffs,
+        retries and compensations.
       inputs:
         runId:
           title: Run id
@@ -137,6 +165,8 @@ modules:
         tools:
           - assemble-context
           - preflight-check
+          - get-plan
+          - approve-plan
           - execute-plan
     - key: release-readiness-review
       source:
@@ -183,13 +213,15 @@ app:
   rovo:
     tag: landfall
     description: >
-      Bounded autonomous delivery agent with deterministic
-      pre-flight and reversible writes.
+      Bounded autonomous delivery agent with deterministic pre-flight and
+      reversible writes.
     keywords:
       - delivery-agent
       - pre-flight
 permissions:
   scopes:
+    - write:page:confluence
+    - read:page:confluence
     - read:graph:issue:jira
     - read:graph:page:confluence
     - read:graph:user:atlassian

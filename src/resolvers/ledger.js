@@ -1,7 +1,7 @@
 ﻿import crypto from 'node:crypto';
 import sql from '@forge/sql';
 import kvs from '@forge/kvs';
-import { runMigration } from './ledger-schema';
+import { runMigration } from './ledger-schema.js';
 
 const CACHE_PREFIX = 'lf:idem:';
 

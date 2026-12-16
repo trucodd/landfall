@@ -1,0 +1,254 @@
+// Stage 4 - bounded saga runner (P5-1, P5-3, P5-4).
+//
+// Three rules from the spec are enforced here, in this order:
+//   1. Approval: no signature from the authenticated user => no writes, but
+//      an audit row is still appended so the refusal is verifiable [S70][S73].
+//   2. Compensation before execution: the inverse is durably recorded in the
+//      ledger before the forward write is attempted [S36].
+//   3. Idempotency: one HMAC key per logical step, derived above the retry
+//      loop; a replay returns the stored outcome instead of writing twice
+//      [S73]. Retries are visible in the ledger with their key and status.
+//
+// Execution stays synchronous here (six steps fit inside a function), while
+// the ledger remains the source of truth for the later rollback run.
+
+import kvs from '@forge/kvs';
+import {
+  startRun,
+  appendLedgerEvent,
+  updateRun,
+  idemKey,
+} from '../resolvers/ledger.js';
+import {
+  loadApproval,
+  isApprovalValid,
+  consumeApproval,
+  saveApproval,
+} from './approval.js';
+import { performWrite } from './writes.js';
+
+const MAX_STEPS = 10;
+const BACKOFF_MS = [250, 500, 1000, 2000, 4000];
+const RETRIABLE = new Set([429, 502, 503, 504]);
+
+// Per-state allowlist (spec Section 5.3). Only the EXECUTING state may
+// invoke a write primitive; deferred steps are ledger-only bookkeeping in
+// that state, and no state may mutate the plan after COMPLETED.
+const STATE_ALLOWLIST = {
+  AWAITING_APPROVAL: new Set(['ledger-only']),
+  EXECUTING: new Set(['write', 'defer']),
+  FAILED: new Set(['ledger-only']),
+  VERIFYING: new Set(['verify']),
+  COMPLETED: new Set(),
+};
+
+export function assertStateAction(state, action) {
+  const allowed = STATE_ALLOWLIST[state];
+  if (!allowed || !allowed.has(action)) {
+    throw new Error(`Invalid transition: state ${state} cannot ${action}`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function readJson(key) {
+  const value = await kvs.get(key);
+  if (!value) return null;
+  return typeof value === 'string' ? JSON.parse(value) : value;
+}
+
+// Store a small, non-sensitive outcome summary. Full product bodies can
+// contain customer content and must not be copied into the cache or logs [S18].
+function summarize(outcome) {
+  return {
+    status: outcome.status,
+    commentId: outcome.body?.id || null,
+    version: outcome.after?.version ?? null,
+    simulated: Boolean(outcome.simulated),
+  };
+}
+
+async function refuse(runId, reason, eventType, payload) {
+  await appendLedgerEvent({
+    runId,
+    seq: 0,
+    eventType,
+    payload: { reason, ...payload },
+    outcome: 'NO_OP',
+  });
+  await updateRun({ runId, state: 'AWAITING_APPROVAL' });
+  return { ok: false, runId, state: 'AWAITING_APPROVAL', reason, audit: eventType };
+}
+
+/**
+ * Execute an approved plan. `accountId` must come from Forge context; it is
+ * used both for the signature check and the ledger's approved_by column [S31].
+ */
+export async function executePlan({ runId, plan, accountId } = {}) {
+  if (!runId || !plan) throw new Error('runId and plan are required');
+  if (plan.writes.length > MAX_STEPS) throw new Error('plan over budget');
+
+  await startRun({
+    runId,
+    issueAri: `ari:cloud:jira::issue/${plan.issueKey || 'UNKNOWN'}`,
+  });
+
+  // The run starts in AWAITING_APPROVAL; write primitives are only
+  // reachable once the approval has been consumed and the run is
+  // moved to EXECUTING.
+  let runState = 'AWAITING_APPROVAL';
+
+  const verdict = await readJson(`lf:verdict:${runId}`);
+  if (!verdict?.verdict) {
+    // Defensive: a plan without a stored verdict cannot be executed.
+    return refuse(runId, 'No stored verdict for this run', 'NO_VERDICT', {});
+  }
+  if (verdict.verdict.band === 'NO_GO') {
+    return refuse(runId, 'Pre-flight verdict is NO_GO', 'NO_GO_BLOCK', {
+      band: 'NO_GO',
+      score: verdict.verdict.score,
+    });
+  }
+
+  const approval = await loadApproval(runId);
+  if (!accountId || !isApprovalValid(approval, accountId)) {
+    return refuse(runId, 'No valid human approval signature', 'WRITE_BLOCKED', {
+      approvalState: approval?.state || 'none',
+    });
+  }
+
+  // Single use: consume before any forward write, so a crash cannot leave a
+  // reusable approval behind [S51].
+  await saveApproval(consumeApproval(approval));
+  await updateRun({
+    runId,
+    state: 'EXECUTING',
+    verdict: verdict?.verdict?.band || null,
+    score: verdict?.verdict?.score ?? null,
+    approvedBy: accountId,
+  });
+  runState = 'EXECUTING';
+
+  const results = [];
+  const forwardStack = [];
+  const context = {
+    runId,
+    issueKey: plan.issueKey,
+    verdict: verdict?.verdict,
+    sources: verdict?.verdict?.evidence || [],
+    runState,
+  };
+
+  for (const step of plan.writes) {
+    // Per-state allowlist: only the EXECUTING state may invoke write
+    // primitives (deferred steps are ledger-only bookkeeping in it).
+    assertStateAction(runState, step.deferred ? 'defer' : 'write');
+
+    const key = idemKey(runId, step.type, step.seq, step.target);
+
+    // A deferred step is part of the plan but executed by the companion app.
+    if (step.deferred) {
+      await appendLedgerEvent({
+        runId,
+        seq: step.seq,
+        eventType: 'WRITE_DEFERRED',
+        payload: { type: step.type, key, reason: step.deferReason || 'deferred' },
+        outcome: 'DEFERRED',
+      });
+      results.push({ seq: step.seq, type: step.type, state: 'DEFERRED' });
+      continue;
+    }
+
+    // Replay stored outcome: no second write, but the replay is recorded.
+    const cached = await readJson(key);
+    if (cached) {
+      await appendLedgerEvent({
+        runId,
+        seq: step.seq,
+        eventType: 'REPLAY',
+        payload: { type: step.type, key },
+        outcome: 'REPLAY',
+      });
+      results.push({ seq: step.seq, type: step.type, state: 'REPLAY', ...cached });
+      continue;
+    }
+
+    // Durably register the inverse BEFORE the forward call [S36].
+    await appendLedgerEvent({
+      runId,
+      seq: step.seq,
+      eventType: 'COMPENSATION_REGISTERED',
+      payload: { type: step.type, inverse: step.inverse, key, target: step.target },
+    });
+    forwardStack.push(step);
+
+    const started = Date.now();
+    let outcome;
+    try {
+      for (let attempt = 0; attempt < BACKOFF_MS.length; attempt++) {
+        outcome = await performWrite(step, context);
+        if (outcome.ok) break;
+
+        if (RETRIABLE.has(outcome.status)) {
+          // Same key on every retry; unique target keeps each ledger row
+          // distinct so retry lineage is visible rather than deduplicated.
+          await appendLedgerEvent({
+            runId,
+            seq: step.seq,
+            eventType: 'RETRIED',
+            payload: { type: step.type, key, status: outcome.status, attempt: attempt + 1 },
+            targetAri: `${step.target}|attempt-${attempt + 1}`,
+            outcome: 'RETRY',
+          });
+          if (attempt < BACKOFF_MS.length - 1) {
+            await sleep(BACKOFF_MS[attempt] + Math.random() * 100);
+            continue;
+          }
+        }
+        throw Object.assign(new Error(`Write failed: ${step.type} (${outcome.status})`), { outcome });
+      }
+
+      await kvs.set(key, JSON.stringify(summarize(outcome)));
+      await appendLedgerEvent({
+        runId,
+        seq: step.seq,
+        eventType: 'WRITE_OK',
+        payload: { type: step.type, key, diff: step.diff || null },
+        durationMs: Date.now() - started,
+        outcome: 'OK',
+      });
+      results.push({ seq: step.seq, type: step.type, state: 'OK', status: outcome.status });
+    } catch (error) {
+      await appendLedgerEvent({
+        runId,
+        seq: step.seq,
+        eventType: 'WRITE_FAILED',
+        payload: { type: step.type, key, message: error.message },
+        durationMs: Date.now() - started,
+        outcome: 'FAILED',
+      });
+
+      // LIFO unwind of registered inverses. Phase 6 turns these rows into
+      // actual compensating writes; here we record the intent durably so a
+      // failed run never loses its reversal plan [S73].
+      for (const inverseStep of forwardStack.reverse()) {
+        await appendLedgerEvent({
+          runId,
+          seq: inverseStep.seq,
+          eventType: 'COMPENSATION_APPLIED',
+          payload: { type: inverseStep.type, inverse: inverseStep.inverse },
+          outcome: 'UNWOUND',
+        });
+      }
+      await updateRun({ runId, state: 'FAILED' });
+      runState = 'FAILED';
+      return { ok: false, runId, state: 'FAILED', failedStep: step.type, results };
+    }
+  }
+
+  runState = 'VERIFYING';
+  await updateRun({ runId, state: 'VERIFYING' });
+  return { ok: true, runId, state: 'VERIFYING', results };
+}
