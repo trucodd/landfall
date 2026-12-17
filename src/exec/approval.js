@@ -11,6 +11,7 @@
 
 import crypto from 'node:crypto';
 import kvs from '@forge/kvs';
+import { approvalPolicy, computePlanHash, INDEPENDENT_POLICY, sodViolation } from './controls.js';
 
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
 
@@ -29,26 +30,30 @@ function signature(approval) {
 /** Build a pending approval from the verdict and plan. No signature yet. */
 export function buildApproval({ runId, issueKey, accountId, verdict, plan, now = Date.now() }) {
   if (!runId || !accountId) throw new Error('runId and context accountId are required');
+  const writes = plan?.writes || [];
   return {
     approvalId: `appr-${runId}`,
     runId,
     issueKey: issueKey || null,
     // Six elements the card must explain, not just an Allow button [S73].
     intent: `Land ${issueKey || 'this issue'}: ${verdict?.band || 'NO_GO'} plan`,
-    actions: (plan?.writes || []).map((step) => `${step.seq}: ${step.type} on ${step.target || 'issue'}`),
+    actions: writes.map((step) => `${step.seq}: ${step.type} on ${step.target || 'issue'}`),
     scope: {
       runId,
-      targets: (plan?.writes || []).map((step) => step.target).filter(Boolean),
+      targets: writes.map((step) => step.target).filter(Boolean),
       products: plan?.products || [],
+      // P9-8/10.1 TOCTOU freeze: bind the approval to the exact write set.
+      // Additive field; signature() already covers scope via JSON.stringify.
+      planHash: computePlanHash(writes),
     },
     risk: {
       band: verdict?.band || 'NO_GO',
       score: verdict?.score ?? 0,
-      maxTier: (plan?.writes || []).some((step) => step.risk === 'IRREVERSIBLE')
+      maxTier: writes.some((step) => step.risk === 'IRREVERSIBLE')
         ? 'IRREVERSIBLE'
         : 'MEDIUM',
     },
-    evidence: (plan?.writes || []).flatMap((step) => step.evidence || []),
+    evidence: writes.flatMap((step) => step.evidence || []),
     control: {
       singleUse: true,
       expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
@@ -62,22 +67,37 @@ export function buildApproval({ runId, issueKey, accountId, verdict, plan, now =
 }
 
 /** Sign a pending approval for one authenticated user. */
-export function signApproval(approval, accountId, now = Date.now()) {
+export function signApproval(approval, accountId, now = Date.now(), options = {}) {
   if (!approval || approval.state !== 'pending') {
     throw new Error('Approval is not pending');
   }
-  if (!accountId || approval.requestedBy !== accountId) {
+  const policy = approvalPolicy(options.policy || process.env.LANDFALL_APPROVAL_POLICY);
+  if (!accountId) {
+    throw new Error('A context accountId is required to approve this plan');
+  }
+  // Default REQUESTER_ONLY keeps solo tester/judge flows working.
+  // INDEPENDENT is an explicit opt-in hard block against self-approval.
+  if (policy === INDEPENDENT_POLICY) {
+    if (approval.requestedBy === accountId) {
+      throw new Error('Independent approval required: requester cannot approve this plan');
+    }
+  } else if (approval.requestedBy !== accountId) {
     throw new Error('Only the requesting user can approve this plan');
   }
   if (now >= Date.parse(approval.control.expiresAt)) {
     throw new Error('Approval has expired');
   }
-  return {
+  const signed = {
     ...approval,
     state: 'approved',
     approvedBy: accountId,
     approvedAt: new Date(now).toISOString(),
-    signature: signature({ ...approval, approvedBy: accountId }),
+    policy,
+    selfApproval: sodViolation({ requestedBy: approval.requestedBy, approvedBy: accountId }),
+  };
+  return {
+    ...signed,
+    signature: signature(signed),
   };
 }
 

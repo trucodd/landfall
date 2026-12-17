@@ -70,6 +70,7 @@ export function MissionControl() {
   const [rollback, setRollback] = useState(null);
   const [ledger, setLedger] = useState(null);
   const [exportResult, setExportResult] = useState(null);
+  const [halted, setHalted] = useState(null);
 
   const runId = plan?.runId || verdict?.runId || bundle?.runId || null;
 
@@ -266,13 +267,35 @@ export function MissionControl() {
     }
   };
 
+  const refreshHaltStatus = async () => {
+    try {
+      const result = await invoke('landfall-dispatch', { actionKey: 'get-halt-status', input: {} });
+      setHalted(Boolean(result?.halted));
+      setStatus(result?.halted ? 'Kill switch is ON (executions halted).' : 'Kill switch is OFF.');
+    } catch (error) {
+      setStatus(`Halt status error: ${error?.message || String(error)}`);
+    }
+  };
+
+  const toggleHalt = async () => {
+    const nextAction = halted ? 'resume-landfall' : 'halt-landfall';
+    setStatus(halted ? 'Resuming Landfall...' : 'Halting Landfall...');
+    try {
+      const result = await invoke('landfall-dispatch', { actionKey: nextAction, input: {} });
+      setHalted(Boolean(result?.halted));
+      setStatus(result?.halted ? 'Kill switch ON: executions will be refused (ledger preserved).' : 'Kill switch OFF: executions allowed.');
+    } catch (error) {
+      setStatus(`Kill switch error: ${error?.message || String(error)}`);
+    }
+  };
+
   // Recovery actions wired to the engine's typed recovery kinds.
   // Each action is invoked with human consent via an explicit button click.
-  const applyRecovery = async (finding) => {
+  const applyRecovery = async (finding, chosenAri = null) => {
     const kind = finding?.recovery?.kind;
     try {
       if (kind === 'RESOLVE_CONFLICT') {
-        const ari = firstEvidence(finding.evidence) || firstEvidence(finding?.recovery?.payload?.sources);
+        const ari = chosenAri || firstEvidence(finding.evidence) || firstEvidence(finding?.recovery?.payload?.sources);
         if (!ari) {
           setStatus('Cannot record decision: no source ARI in the finding evidence.');
           return;
@@ -284,14 +307,32 @@ export function MissionControl() {
         });
         setStatus(result.replayed ? `Decision already recorded for ${ari}.` : `Canonical decision recorded for ${ari}. Re-run pre-flight.`);
       } else if (kind === 'APPLY_CRITERIA') {
-        const draft = finding?.recovery?.payload?.draft;
-        const criteria = Array.isArray(draft) && draft.length > 0 ? draft : ['Acceptance criteria to be defined'];
-        setStatus('Applying acceptance criteria...');
+        let criteria = Array.isArray(finding?.recovery?.payload?.draft) ? finding.recovery.payload.draft : [];
+        if (criteria.length === 0) {
+          // P9-9: ask the deterministic draft-criteria action for a bundle-aware draft.
+          setStatus('Drafting acceptance criteria...');
+          try {
+            const draft = await invoke('landfall-dispatch', {
+              actionKey: 'draft-criteria',
+              input: { runId, issueKey },
+            });
+            if (Array.isArray(draft?.criteria) && draft.criteria.length > 0) {
+              criteria = draft.criteria;
+              setStatus(`Drafted ${criteria.length} criteria. Applying...`);
+            }
+          } catch (error) {
+            // Fall back to a minimal safe placeholder.
+          }
+        }
+        if (criteria.length === 0) criteria = ['Acceptance criteria to be defined'];
+        setStatus(`Applying ${criteria.length} acceptance criteria...`);
         const result = await invoke('landfall-dispatch', {
           actionKey: 'apply-criteria',
           input: { runId, issueKey, criteria },
         });
-        setStatus(result.replayed ? 'Acceptance criteria already applied.' : `Applied ${result.count || criteria.length} acceptance criteria. Re-run pre-flight.`);
+        setStatus(result.replayed
+          ? 'Acceptance criteria already applied.'
+          : `Applied ${result.count || criteria.length} acceptance criteria (drafted). Re-run pre-flight.`);
       } else if (kind === 'LINK_SPEC') {
         const spec = (bundle?.sections?.specs || [])[0];
         const pageId = pageIdFromAri(spec?.id) || pageIdFromAri(spec?.url);
@@ -329,11 +370,31 @@ export function MissionControl() {
     ])
   );
 
+  const specTitleForAri = (ari) => {
+    const specs = bundle?.sections?.specs || [];
+    const match = specs.find((s) => s?.id === ari || s?.ari === ari);
+    if (match?.title) return match.title;
+    const pageId = pageIdFromAri(ari);
+    return pageId ? `page ${pageId}` : String(ari);
+  };
+
   const findingRows = (verdict?.findings || []).map((item, index) => {
     const kind = item?.recovery?.kind;
     let recoveryContent = 'No recovery action.';
     if (kind === 'RESOLVE_CONFLICT') {
-      recoveryContent = (
+      const aris = (Array.isArray(item.evidence) && item.evidence.length > 0)
+        ? item.evidence
+        : (Array.isArray(item?.recovery?.payload?.sources) ? item.recovery.payload.sources : []);
+      recoveryContent = aris.length > 0 ? (
+        <Stack>
+          <Text>Choose canonical source:</Text>
+          {aris.map((ari) => (
+            <Button key={String(ari)} onClick={() => applyRecovery(item, String(ari))}>
+              {`Use ${specTitleForAri(ari)}`}
+            </Button>
+          ))}
+        </Stack>
+      ) : (
         <Button onClick={() => applyRecovery(item)}>Choose canonical source</Button>
       );
     } else if (kind === 'APPLY_CRITERIA') {
@@ -590,6 +651,12 @@ export function MissionControl() {
             <Button onClick={seedDemoData}>Seed demo data</Button>
             <Button onClick={purgeDemoData}>Purge demo data</Button>
             <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
+          </Stack>
+          <Heading size="small">Kill switch</Heading>
+          <Text>{halted === null ? 'Kill switch status: unknown.' : (halted ? 'Kill switch: ON (executions refused, ledger preserved).' : 'Kill switch: OFF.')}</Text>
+          <Stack>
+            <Button onClick={refreshHaltStatus}>Refresh halt status</Button>
+            <Button onClick={toggleHalt}>{halted ? 'Resume Landfall' : 'Halt Landfall'}</Button>
           </Stack>
         </Stack>
       </SectionMessage>

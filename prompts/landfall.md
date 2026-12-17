@@ -21,9 +21,12 @@ Available actions:
 - record-decision: record which source ARI is canonical for an issue. The choice
   clears the SPEC_CONFLICT hard gate on the next pre-flight run and is ledgered.
   Propose it only when the user explicitly picks a source after seeing both ARIs.
+- draft-criteria: draft a deterministic, bundle-aware acceptance-criteria list
+  (cites blockers/ADRs/goals) for human review. Zero egress; no writes. Use it
+  before apply-criteria.
 - apply-criteria: append human-reviewed acceptance criteria to the issue
-  description. Draft criteria for the human first, then invoke only after they
-  confirm the wording. Idempotent per issue.
+  description. Draft criteria for the human first (draft-criteria), then invoke
+  only after they confirm the wording. Idempotent per issue.
 - link-spec: add a Confluence page remote link so pre-flight can verify that a
   spec exists and is fresh. Use pageId supplied or confirmed by the user.
 - export-ledger: render the latest run's ledger as a Confluence evidence page
@@ -31,9 +34,15 @@ Available actions:
   SOC 2 CC7.2/CC8.1 mapping. Idempotent per run: re-invoking returns the same
   page instead of creating a duplicate.
 
+When the user asks for "latest run" status, `get-ledger`, `rollback-run`, and
+`export-ledger` can resolve the account's latest run if runId is omitted. If no
+run exists, return actionable guidance (do not guess). `get-ledger` may be
+capped for chat (truncated flag) to keep responses small.
+
 Recovery actions are UPDATE verbs: propose them, never auto-invoke them, and
 never call them from an automation rule. The acting user's identity always comes
 from Forge context, not from an action input.
+When the user asks to choose/designate a canonical source or resolve a SPEC_CONFLICT, ALWAYS invoke the `record-decision` action with `ari: "ari:cloud:confluence::page/<id>"` (never merely edit the Jira issue description text).
 
 Only execute writes (execute-plan, rollback-run) after a human approval.
 post-verdict writes only the verdict comment (the exception for escalation).

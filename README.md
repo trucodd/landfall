@@ -381,3 +381,11 @@ Verification: `npm test` (68 tests), `npm run lint` and `forge lint` all pass.
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.
+
+## P9-8 / P9-9 / P10-B notes (Wave 3)
+
+- Kill switch (P9-8): LANDFALL_HALT=1 env or Mission Control Halt toggle (KVS lf:halt:<installationId>) refuses execution before any product write and records a HALTED ledger event; ledger state preserved.
+- SoD/rubber-stamp (P9-8): default REQUESTER_ONLY (solo testers/judges not hard-blocked). LANDFALL_APPROVAL_POLICY=INDEPENDENT makes self-approval a hard block. Signals recorded as APPROVAL_SIGNALS and surfaced via deductions (SELF_APPROVAL / RUBBER_STAMP).
+- Plan-freeze TOCTOU (10.1): approval scope carries SHA-256 planHash of canonical plan.writes; execution refuses with PLAN_TAMPERED on mismatch.
+- Draft criteria (P9-9): draft-criteria (GET) returns a deterministic bundle-aware criteria draft (zero egress).
+- MCP forward path (P10-B): this Forge CLI version rejected Preview rovo:mcp schema (description/tool-ref mismatch); block removed to keep deploy green. Re-add when supported:

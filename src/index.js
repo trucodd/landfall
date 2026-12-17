@@ -32,6 +32,8 @@ import {
 } from './exec/recovery.js';
 import { seedDemoData, purgeDemoData } from './demo/seed.js';
 import { exportLedger } from './exec/export.js';
+import { draftCriteria } from './preflight/draft.js';
+import { isHalted, haltKey } from './exec/controls.js';
 
 function readAction(payload, context) {
   if (typeof payload === 'string') {
@@ -89,6 +91,16 @@ async function requireRun(runId) {
     throw new Error('No stored verdict and bundle for this runId; run pre-flight first');
   }
   return { verdict, bundle };
+}
+
+const LEDGER_CHAT_CAP = 100;
+
+async function resolveLatestRunId(input, payload, context) {
+  if (input?.runId) return { runId: input.runId, source: 'input' };
+  const acct = accountIdFrom(payload, context);
+  if (!acct) return { runId: null, source: 'none' };
+  const stored = parseKvs(await kvs.get(`lf:latestRun:${acct}`));
+  return stored ? { runId: stored, source: 'latest' } : { runId: null, source: 'none' };
 }
 
 export async function dispatch(payload = {}, context = {}) {
@@ -218,11 +230,85 @@ export async function dispatch(payload = {}, context = {}) {
     }
 
     case 'rollback-run': {
-      const result = await executeRollback({ runId: input.runId });
-      return { ok: result.ok, action: 'rollback-run', ...result };
+      const resolved = await resolveLatestRunId(input, payload, context);
+      if (!resolved.runId) {
+        return {
+          ok: false,
+          action: 'rollback-run',
+          error: 'No runId provided and no latest run found for this account. Run pre-flight/execute first, or pass runId explicitly.',
+        };
+      }
+      const result = await executeRollback({ runId: resolved.runId });
+      return { ok: result.ok, action: 'rollback-run', runId: resolved.runId, ...result };
     }
-    case 'get-ledger':
-      return { ok: true, action: 'get-ledger', ...(await getLedger(input)) };
+    case 'get-ledger': {
+      const resolved = await resolveLatestRunId(input, payload, context);
+      if (!resolved.runId) {
+        return {
+          ok: false,
+          action: 'get-ledger',
+          run: null,
+          events: [],
+          error: 'No runId provided and no latest run found for this account. Assemble context / run pre-flight first, or pass runId explicitly.',
+        };
+      }
+      const ledger = await getLedger({ runId: resolved.runId });
+      const total = (ledger.events || []).length;
+      const capped = total > LEDGER_CHAT_CAP;
+      const events = capped ? ledger.events.slice(0, LEDGER_CHAT_CAP) : ledger.events;
+      return {
+        ok: true,
+        action: 'get-ledger',
+        ...ledger,
+        events,
+        totalEvents: total,
+        truncated: capped,
+        cap: LEDGER_CHAT_CAP,
+        runId: resolved.runId,
+      };
+    }
+
+    // P9-9: deterministic draft criteria (GET, zero egress).
+    case 'draft-criteria': {
+      const resolved = await resolveLatestRunId(input, payload, context);
+      let bundle = null;
+      let verdict = null;
+      if (resolved.runId) {
+        bundle = await readJson(`lf:bundle:${resolved.runId}`);
+        const storedVerdict = await readJson(`lf:verdict:${resolved.runId}`);
+        verdict = storedVerdict?.verdict || storedVerdict || null;
+      }
+      if (!bundle) {
+        // Best-effort: assemble context so chat can draft without a prior run.
+        try {
+          bundle = await assembleBundle({
+            accountId: accountIdFrom(payload, context),
+            issueKey: input.issueKey || context?.extension?.issue?.key,
+            issueAri: input.issueAri,
+          });
+        } catch (error) {
+          bundle = { issueKey: input.issueKey || context?.extension?.issue?.key || null, sections: {} };
+        }
+      }
+      const draft = draftCriteria({ bundle, verdict });
+      return { ok: true, action: 'draft-criteria', runId: resolved.runId, ...draft };
+    }
+
+    // P9-8: kill switch controls (KVS flag; env LANDFALL_HALT also respected by saga).
+    case 'halt-landfall': {
+      await kvs.set(haltKey(), true);
+      return { ok: true, action: 'halt-landfall', halted: true, key: haltKey() };
+    }
+    case 'resume-landfall': {
+      await kvs.set(haltKey(), false);
+      return { ok: true, action: 'resume-landfall', halted: false, key: haltKey() };
+    }
+    case 'get-halt-status': {
+      const kvsFlag = await kvs.get(haltKey());
+      const env = process.env.LANDFALL_HALT;
+      const halted = isHalted(env, kvsFlag === true || kvsFlag === 'true');
+      return { ok: true, action: 'get-halt-status', halted, env: env ?? null, kvs: kvsFlag ?? false };
+    }
 
     // P9-3 recovery actions. All three are UPDATE verbs, so Rovo can only
     // invoke them from an interactive, consent-bearing conversation. The

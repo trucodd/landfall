@@ -228,8 +228,23 @@ export async function setCompensationStatus({ stepId, status } = {}) {
   return { stepId, status };
 }
 
-export async function getLedger({ runId } = {}) {
+/** Pure cap helper for chat-friendly ledger responses. */
+export function capEvents(rows = [], limit) {
+  const max = (Number.isInteger(limit) && limit > 0) ? limit : null;
+  const list = Array.isArray(rows) ? rows : [];
+  const truncated = max ? list.length > max : false;
+  return {
+    events: truncated ? list.slice(0, max) : list,
+    truncated,
+    totalEvents: list.length,
+    cap: max,
+  };
+}
+
+export async function getLedger({ runId, limit } = {}) {
   assertRunId(runId);
+  const capped = Number.isInteger(limit) && limit > 0;
+  const max = capped ? limit : null;
 
   const runs = await withSchemaFallback(() =>
     sql.prepare('SELECT * FROM lf_runs WHERE run_id = ?').bindParams(runId).execute()
@@ -241,18 +256,22 @@ export async function getLedger({ runId } = {}) {
                 outcome, created_at
            FROM lf_ledger_events
           WHERE run_id = ?
-          ORDER BY seq ASC, event_id ASC`
+          ORDER BY seq ASC, event_id ASC${max ? ' LIMIT ?' : ''}`
       )
-      .bindParams(runId)
+      .bindParams(...(max ? [runId, max + 1] : [runId]))
       .execute()
   );
 
+  const rows = events.rows.map((event) => ({
+    ...event,
+    payload: typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload,
+  }));
+  const limited = capEvents(rows, max);
   return {
     run: runs.rows[0] || null,
-    events: events.rows.map((event) => ({
-      ...event,
-      payload: typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload,
-    })),
+    events: limited.events,
+    totalEvents: limited.truncated ? limited.totalEvents : limited.events.length,
+    truncated: limited.truncated,
   };
 }
 

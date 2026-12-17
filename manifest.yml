@@ -1,4 +1,4 @@
-modules:
+﻿modules:
   function:
     - key: landfall-dispatch
       handler: index.dispatch
@@ -43,6 +43,7 @@ modules:
         - apply-criteria
         - link-spec
         - export-ledger
+        - draft-criteria
       skills:
         - land-a-feature
         - release-readiness-review
@@ -224,6 +225,24 @@ modules:
           type: string
           required: false
           description: The run whose ledger should be exported; defaults to the latest run for the account.
+    - key: draft-criteria
+      name: Draft acceptance criteria
+      function: landfall-dispatch
+      actionVerb: GET
+      description: >
+        Draft a deterministic, bundle-aware acceptance criteria list for human
+        review. Zero egress; no writes.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: false
+          description: Optional run whose bundle/verdict should inform the draft.
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: Optional issue key override when no run is available.
   rovo:skill:
     - key: land-a-feature
       source:
@@ -232,6 +251,7 @@ modules:
         tools:
           - assemble-context
           - preflight-check
+          - draft-criteria
           - get-plan
           - approve-plan
           - execute-plan
@@ -300,3 +320,5 @@ permissions:
     - read:content-details:confluence
     - write:confluence-content
     - storage:app
+
+

@@ -1,4 +1,5 @@
 ﻿import { asUser, route } from '@forge/api';
+import kvs from '@forge/kvs';
 import { classifyAuthority } from '../context/conflict.js';
 import { isStale } from './freshness.js';
 import { FRESHNESS_WINDOW_MS } from './engine.js';
@@ -136,6 +137,20 @@ export async function loadPreflightFacts({ bundle, issueKey } = {}) {
       facts.specStale = isStale(updatedAt, Date.now(), FRESHNESS_WINDOW_MS);
     } else {
       facts.unverified.push('Spec freshness not verified: no version timestamp in the bundle');
+    }
+  }
+
+  // P9-8: surface recorded approval signals through the existing deductions
+  // channel (engine accepts facts.deductions; no band-math change).
+  if (bundle?.runId) {
+    try {
+      const raw = await kvs.get(`lf:signals:${bundle.runId}`);
+      const signals = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
+      if (Array.isArray(signals?.deductions) && signals.deductions.length > 0) {
+        facts.deductions = [...(facts.deductions || []), ...signals.deductions];
+      }
+    } catch (error) {
+      // Signals are best-effort; absence must not block pre-flight.
     }
   }
 

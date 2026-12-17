@@ -30,6 +30,15 @@ import {
 } from './approval.js';
 import { performWrite } from './writes.js';
 import { verifyRun } from './verify.js';
+import {
+  approvalLatencyMs,
+  computePlanHash,
+  isHalted,
+  rubberStamp,
+  sodViolation,
+  haltKey,
+  RUBBER_STAMP_MS,
+} from './controls.js';
 
 const MAX_STEPS = 10;
 const BACKOFF_MS = [250, 500, 1000, 2000, 4000];
@@ -125,6 +134,83 @@ export async function executePlan({ runId, plan, accountId } = {}) {
     return refuse(runId, 'No valid human approval signature', 'WRITE_BLOCKED', {
       approvalState: approval?.state || 'none',
     });
+  }
+
+  // P9-8: kill switch. Checked before consuming approval / any product write.
+  // The refusal is ledgered and the run stays in a non-executing state.
+  let halted = false;
+  try {
+    const haltFlag = await kvs.get(haltKey());
+    halted = isHalted(process.env.LANDFALL_HALT, haltFlag === true || haltFlag === 'true');
+  } catch (error) {
+    // Fail closed on halt-read errors only when an env halt is set; otherwise
+    // proceed (KVS unavailable should not silently brick normal runs).
+    halted = isHalted(process.env.LANDFALL_HALT, false);
+  }
+  if (halted) {
+    await appendLedgerEvent({
+      runId,
+      seq: 0,
+      eventType: 'HALTED',
+      payload: { reason: 'Landfall is halted by an administrator', runId },
+      outcome: 'NO_OP',
+      targetAri: `ari:cloud:jira::issue/${plan.issueKey || 'UNKNOWN'}`,
+    });
+    await updateRun({ runId, state: 'AWAITING_APPROVAL' });
+    return { ok: false, runId, state: 'AWAITING_APPROVAL', reason: 'Landfall is halted by an administrator', audit: 'HALTED' };
+  }
+
+  // P9-8/10.1: TOCTOU plan-freeze. The signed approval binds planHash; if the
+  // plan changed after signing, refuse before any write primitive.
+  const expectedPlanHash = approval?.scope?.planHash || null;
+  const actualPlanHash = computePlanHash(plan.writes || []);
+  if (expectedPlanHash && expectedPlanHash !== actualPlanHash) {
+    await appendLedgerEvent({
+      runId,
+      seq: 0,
+      eventType: 'PLAN_TAMPERED',
+      payload: { reason: 'Plan hash mismatch after approval', expectedPlanHash, actualPlanHash },
+      outcome: 'NO_OP',
+      targetAri: `ari:cloud:jira::issue/${plan.issueKey || 'UNKNOWN'}`,
+    });
+    await updateRun({ runId, state: 'AWAITING_APPROVAL' });
+    return { ok: false, runId, state: 'AWAITING_APPROVAL', reason: 'Plan changed after approval (hash mismatch)', audit: 'PLAN_TAMPERED' };
+  }
+
+  // P9-8: record approval latency and SoD/rubber-stamp signals (deterministic).
+  const latencyMs = approvalLatencyMs({ approvedAt: approval.approvedAt, createdAt: approval.createdAt });
+  const selfApproval = sodViolation({ requestedBy: approval.requestedBy, approvedBy: approval.approvedBy });
+  const rubber = rubberStamp({
+    approvedAt: approval.approvedAt,
+    createdAt: approval.createdAt,
+    maxTier: approval?.risk?.maxTier,
+  });
+  const approvalSignals = {
+    approvalLatencyMs: latencyMs,
+    selfApproval,
+    rubberStamp: rubber,
+    thresholdMs: RUBBER_STAMP_MS,
+    policy: approval.policy || null,
+  };
+  await appendLedgerEvent({
+    runId,
+    seq: 0,
+    eventType: 'APPROVAL_SIGNALS',
+    payload: approvalSignals,
+    outcome: 'OK',
+    targetAri: `ari:cloud:jira::issue/${plan.issueKey || 'UNKNOWN'}`,
+  });
+  // Persist for preflight's existing deductions channel (no engine math change).
+  try {
+    await kvs.set(`lf:signals:${runId}`, JSON.stringify({
+      deductions: [
+        ...(selfApproval ? [{ check: 'SELF_APPROVAL', points: 10, evidence: [approval.approvedBy || 'unknown'], summary: 'Requester and approver are the same identity (recorded; policy may allow).' }] : []),
+        ...(rubber ? [{ check: 'RUBBER_STAMP', points: 10, evidence: [String(latencyMs)], summary: `Approval granted in ${latencyMs}ms (< ${RUBBER_STAMP_MS}ms) on an elevated-risk plan.` }] : []),
+      ],
+      approvalLatencyMs: latencyMs,
+    }));
+  } catch (error) {
+    // Signal persistence is best-effort; the ledger event above is authoritative.
   }
 
   // Single use: consume before any forward write, so a crash cannot leave a
