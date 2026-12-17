@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS lf_ledger_events (
     PRIMARY KEY (event_id)
 );
 
+-- Phase 9 / P9-7: this table's write path is now live. saga.js inserts a
+-- PENDING row before each forward write (step_id = the saga idempotency key),
+-- and rollback.js flips it to APPLIED or SKIPPED as the LIFO stack unwinds.
+-- The DDL below is UNCHANGED; this comment only records the new write path so
+-- this readable schema stays in sync with src/resolvers/ledger-schema.js.
 CREATE TABLE IF NOT EXISTS lf_compensations (
     step_id       VARCHAR(64)  NOT NULL,   -- idempotent compensation key
     run_id        VARCHAR(64)  NOT NULL,

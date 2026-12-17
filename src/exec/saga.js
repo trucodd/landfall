@@ -18,6 +18,9 @@ import {
   appendLedgerEvent,
   updateRun,
   idemKey,
+  recordCompensation,
+  buildRollbackPayload,
+  compensationStepId,
 } from '../resolvers/ledger.js';
 import {
   loadApproval,
@@ -26,6 +29,7 @@ import {
   saveApproval,
 } from './approval.js';
 import { performWrite } from './writes.js';
+import { verifyRun } from './verify.js';
 
 const MAX_STEPS = 10;
 const BACKOFF_MS = [250, 500, 1000, 2000, 4000];
@@ -186,6 +190,16 @@ export async function executePlan({ runId, plan, accountId } = {}) {
       eventType: 'COMPENSATION_REGISTERED',
       payload: { type: step.type, inverse: step.inverse, key, target: step.target },
     });
+    // P9-7: mirror the registration into the dedicated table the schema
+    // viewer exposes. step_id is the same idem key rollback will use, so the
+    // PENDING row is flipped to APPLIED/SKIPPED by the rollback run.
+    await recordCompensation({
+      stepId: compensationStepId(key),
+      runId,
+      stepOrder: step.seq,
+      actionType: step.type,
+      rollbackPayload: buildRollbackPayload(step, await readJson(key)),
+    });
     forwardStack.push(step);
 
     const started = Date.now();
@@ -252,7 +266,63 @@ export async function executePlan({ runId, plan, accountId } = {}) {
     }
   }
 
+  // P9-6: this is the only user of the state allowlist's VERIFYING:['verify']
+  // entry. The write loop, retry logic and allowlist table above are unchanged.
   runState = 'VERIFYING';
   await updateRun({ runId, state: 'VERIFYING' });
-  return { ok: true, runId, state: 'VERIFYING', results };
+  assertStateAction(runState, 'verify');
+
+  const verification = await verifyRun({ plan, results });
+  for (let index = 0; index < verification.length; index++) {
+    const check = verification[index];
+    // targetAri keeps each VERIFY row distinct under the HMAC idempotency key.
+    await appendLedgerEvent({
+      runId,
+      seq: index,
+      eventType: 'VERIFY',
+      targetAri: check.name,
+      payload: {
+        name: check.name,
+        expected: check.expected,
+        actual: check.actual,
+        ...(check.pageId ? { pageId: check.pageId } : {}),
+      },
+      outcome: check.ok ? 'OK' : 'MISMATCH',
+    });
+  }
+
+  // An empty or partially failing check set never becomes a fabricated
+  // success: the run stays VERIFYING and the mismatch is ledgered.
+  if (verification.length > 0 && verification.every((check) => check.ok)) {
+    await updateRun({
+      runId,
+      state: 'COMPLETED',
+      verdict: verdict?.verdict?.band || null,
+      score: verdict?.verdict?.score ?? null,
+      approvedBy: accountId,
+    });
+    runState = 'COMPLETED';
+    return { ok: true, runId, state: 'COMPLETED', results, verification };
+  }
+
+  const failed = verification.filter((check) => !check.ok).map((check) => check.name);
+  await appendLedgerEvent({
+    runId,
+    seq: verification.length,
+    eventType: 'VERIFY_ESCALATION',
+    payload: {
+      reason: 'Post-execution verification did not pass',
+      failed,
+      checks: verification.length,
+    },
+    outcome: 'MISMATCH',
+  });
+  return {
+    ok: true,
+    runId,
+    state: 'VERIFYING',
+    results,
+    verification,
+    escalation: 'Verification mismatch; run stays VERIFYING for human review',
+  };
 }

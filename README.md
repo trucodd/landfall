@@ -328,6 +328,56 @@ helpers; production deploy/distribution and the video/write-up are operational.
 - **P8-3 (video/write-up, operational):** record a public <5 min demo video and
   a write-up mapping the technology requirement to modules. Not created here.
 
+## Phase 9 / Wave 1 (P9-1, P9-2, P9-3, P9-6, P9-7)
+
+Wave 1 activates the promises the earlier phases already described, without
+touching the protected implementations or adding DDL/scopes.
+
+- **P9-1:** `src/context/conflict.js` and `src/preflight/freshness.js` are pure
+  helpers that feed the previously dormant `SPEC_CONFLICT` gate and `SPEC_STALE`
+  deduction. `assembleBundle()` reads each linked page's Confluence v2
+  `version.when` and a visible "Last reviewed" declaration through the existing
+  `read:page:confluence` scope. No engine band math changed.
+- **P9-2:** **Seed demo data** now creates the main issue, an open blocker with
+  a `Blocks` issue link, a stale spec page, a newer ADR-014 page and two remote
+  links. **Purge demo data** deletes the issues and remote links.
+  **Honest fallback:** Confluence page *deletion* would require the new
+  `delete:page:confluence` scope and an admin re-consent prompt, so pages are
+  instead overwritten with a visible "Purged by Landfall demo" note. No new
+  scope was added. Page creation uses v2 `POST /wiki/api/v2/pages` (the v1
+  `POST /wiki/rest/api/content` endpoint returns 410 Gone). Its numeric
+  `spaceId` comes from `LANDFALL_DEMO_SPACE_ID` when set, otherwise from a
+  `GET /wiki/api/v2/pages?limit=25` read using the existing page scope,
+  preferring a `current` page that has a `spaceId`; every distinct candidate
+  and its source page id are logged. If the first space rejects creation with
+  404 "Could not create content with type page", seed tries the next candidate
+  before failing with an actionable message. Because purge overwrites rather
+  than deletes pages, titles include the main issue key
+  (`[Landfall Demo · <issue key>] ...`), so re-seeding never collides with a
+  previous run's title in the same space. Remote links use the page URL from
+  the v2 create response (`_links.base` + `_links.webui`), falling back to
+  `LANDFALL_DEMO_CONFLUENCE_BASE_URL`; Jira rejects a relative `object.url`,
+  so the payload always carries a full `https://...` url and a non-empty
+  title, and only POSTs that return `res.ok` count as created links.
+  Non-OK create/link responses include the error body (first 200 chars) in
+  the UI status and app logs. Set
+  `LANDFALL_DEMO_SPACE_KEY` only to adjust the remote-link URL when the space
+  key differs from the Jira project key.
+- **P9-3:** three human-consented UPDATE actions — `record-decision`,
+  `apply-criteria`, `link-spec` — implement the typed recovery kinds. Each
+  stores an `lf:` KVS record, appends a specific ledger event and is idempotent
+  per issue. A recorded canonical ARI clears the conflict on the next bundle
+  and is reported as an auditable INFO finding.
+- **P9-6:** after execution, `src/exec/verify.js` re-reads the issue labels,
+  status and page version and appends `VERIFY` rows. The run moves to
+  `COMPLETED` only when all checks pass; a mismatch stays `VERIFYING` with an
+  escalation row.
+- **P9-7:** `lf_compensations` is now written: the saga registers `PENDING`
+  rows before each forward write and rollback flips them to `APPLIED`/`SKIPPED`
+  in LIFO order. DDL is unchanged.
+
+Verification: `npm test` (68 tests), `npm run lint` and `forge lint` all pass.
+
 ## Support
 
 See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.

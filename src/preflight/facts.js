@@ -1,4 +1,7 @@
 ﻿import { asUser, route } from '@forge/api';
+import { classifyAuthority } from '../context/conflict.js';
+import { isStale } from './freshness.js';
+import { FRESHNESS_WINDOW_MS } from './engine.js';
 
 const MAX_BLOCKERS = 5;
 const MAX_CRITERIA = 20;
@@ -118,10 +121,22 @@ export async function loadPreflightFacts({ bundle, issueKey } = {}) {
     facts.unverified.push('Jira edit permission could not be verified');
   }
 
-  const spec = (bundle?.sections?.specs || [])[0];
+  // P9-1: the bundle now enriches every linked spec with an authority class
+  // and a timestamp. Prefer a spec-class source over an ADR so the -20 stale
+  // deduction is computed from the canonical spec, not from the decision that
+  // supersedes it. A missing timestamp stays UNVERIFIED, never fabricated.
+  const specs = bundle?.sections?.specs || [];
+  const spec = specs.find((item) =>
+    (item.authority || classifyAuthority(item.title, item.labels)) === 'spec'
+  ) || specs[0];
   if (spec) {
-    facts.specEvidence = [spec.id];
-    facts.unverified.push('Spec freshness not verified: no lastUpdatedAt in the bundle');
+    const updatedAt = spec.updatedAt || spec.reviewedAt || spec.versionWhen || null;
+    facts.specEvidence = [spec.id, updatedAt];
+    if (updatedAt) {
+      facts.specStale = isStale(updatedAt, Date.now(), FRESHNESS_WINDOW_MS);
+    } else {
+      facts.unverified.push('Spec freshness not verified: no version timestamp in the bundle');
+    }
   }
 
   return facts;

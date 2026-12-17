@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "lint": "eslint src/**/*",
-    "test": "node --test src/preflight/engine.test.js src/exec/approval.test.js src/exec/saga.test.js"
+    "test": "node --test src/preflight/engine.test.js src/exec/approval.test.js src/exec/saga.test.js src/context/conflict.test.js src/preflight/freshness.test.js src/demo/pages.test.js src/demo/seed.test.js src/exec/recovery.test.js src/exec/verify.test.js src/resolvers/ledger-compensations.test.js"
   },
   "devDependencies": {
     "eslint": "^8.56.0",

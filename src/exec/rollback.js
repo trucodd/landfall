@@ -18,6 +18,8 @@ import {
   appendLedgerEvent,
   updateRun,
   idemKey,
+  setCompensationStatus,
+  compensationStepId,
 } from '../resolvers/ledger.js';
 import {
   restoreIssueFields,
@@ -144,6 +146,12 @@ export async function executeRollback({ runId } = {}) {
   let originalSeq = (ledger.events.length > 0 ? Math.max(...ledger.events.map((e) => e.seq)) : 0) + 1;
 
   for (const step of steps) {
+    // P9-7: the same idem key the saga used at registration is the step_id
+    // of the lf_compensations row we now update.
+    const stepId = compensationStepId(
+      idemKey(runId, step.type, step.seq, step.target)
+    );
+
     // 1. Record the reversal intent on the ORIGINAL run's ledger.
     await appendLedgerEvent({
       runId,
@@ -156,6 +164,7 @@ export async function executeRollback({ runId } = {}) {
     // 2. Load the inverse for this step (LIFO order = reverse seq).
     const inverse = await inverseForStep(runId, step);
     if (inverse.skipped) {
+      await setCompensationStatus({ stepId, status: 'SKIPPED' });
       await appendLedgerEvent({
         runId: rollbackRunId,
         seq: rollbackSeq++,
@@ -173,6 +182,10 @@ export async function executeRollback({ runId } = {}) {
     } catch (error) {
       result = { ok: false, status: 500, body: { errorMessages: [error.message] } };
     }
+    await setCompensationStatus({
+      stepId,
+      status: result.ok ? 'APPLIED' : 'SKIPPED',
+    });
     await appendLedgerEvent({
       runId: rollbackRunId,
       seq: rollbackSeq++,

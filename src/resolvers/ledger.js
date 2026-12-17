@@ -10,6 +10,49 @@ export function idemKey(runId, actionType, stepSeq, targetAri = '') {
   return CACHE_PREFIX + crypto.createHmac('sha256', runId).update(base).digest('hex');
 }
 
+// P9-7: the compensation table uses one row per saga step. Its KVS idempotency
+// key is derived from the step's compensationStepId, so a replay never inserts
+// a second row.
+export function compensationKey(stepId) {
+  return `lf:idem:comp:${stepId}`;
+}
+
+/**
+ * The saga's idempotency key is `lf:idem:` + 64 hex chars (72 chars), but the
+ * lf_compensations.step_id column is VARCHAR(64). Derive a fixed 64-character
+ * id from it so the row always fits and stays deterministic across saga and
+ * rollback. Hashing also keeps customer content out of the schema viewer.
+ */
+export function compensationStepId(key) {
+  return crypto
+    .createHmac('sha256', String(key || ''))
+    .update('lf_compensations')
+    .digest('hex');
+}
+
+/** Shape the recorded reversal intent. Pure so it can be unit-tested. */
+export function buildRollbackPayload(step = {}, cached = null) {
+  return {
+    inverse: step.inverse || null,
+    // At registration time the forward write has not happened yet, so the
+    // captured before-state is normally null. rollback.js reconstructs the
+    // authoritative before-state from the idempotency cache at undo time.
+    before: cached?.before ?? null,
+    diff: step.diff ?? null,
+    target: step.target || null,
+  };
+}
+
+const COMPENSATION_STATUSES = new Set(['PENDING', 'APPLIED', 'SKIPPED']);
+
+/** Fail closed on an unknown status rather than storing a bogus lifecycle. */
+export function assertCompensationStatus(status) {
+  if (!COMPENSATION_STATUSES.has(status)) {
+    throw new Error(`Invalid compensation status: ${status}`);
+  }
+  return status;
+}
+
 async function loadCached(key) {
   const hit = await kvs.get(key);
   if (hit === undefined || hit === null) return null;
@@ -127,6 +170,62 @@ export async function updateRun({
   );
 
   return { runId, state };
+}
+
+/**
+ * P9-7: record a PENDING compensation before the forward write. Idempotent by
+ * step_id via the KVS cache, and protected by the same schema fallback as the
+ * rest of the ledger. No DDL change: lf_compensations already exists [S37].
+ */
+export async function recordCompensation({
+  stepId,
+  runId,
+  stepOrder,
+  actionType,
+  rollbackPayload = {},
+} = {}) {
+  assertRunId(runId);
+  if (typeof stepId !== 'string' || stepId.length === 0) {
+    throw new Error('stepId is required');
+  }
+  if (!Number.isInteger(stepOrder) || stepOrder < 0) {
+    throw new Error('stepOrder must be a non-negative integer');
+  }
+  if (typeof actionType !== 'string' || actionType.length === 0) {
+    throw new Error('actionType is required');
+  }
+  const payload = typeof rollbackPayload === 'string'
+    ? rollbackPayload
+    : JSON.stringify(rollbackPayload);
+
+  return withIdempotency(compensationKey(stepId), async () => {
+    await withSchemaFallback(() =>
+      sql
+        .prepare(
+          `INSERT INTO lf_compensations
+             (step_id, run_id, step_order, action_type, rollback_payload, status)
+           VALUES (?, ?, ?, ?, ?, 'PENDING')`
+        )
+        .bindParams(stepId, runId, stepOrder, actionType, payload)
+        .execute()
+    );
+    return { stepId, runId, stepOrder, status: 'PENDING' };
+  });
+}
+
+/** Flip a recorded compensation to APPLIED or SKIPPED when rollback runs. */
+export async function setCompensationStatus({ stepId, status } = {}) {
+  assertCompensationStatus(status);
+  if (typeof stepId !== 'string' || stepId.length === 0) {
+    throw new Error('stepId is required');
+  }
+  await withSchemaFallback(() =>
+    sql
+      .prepare('UPDATE lf_compensations SET status = ? WHERE step_id = ?')
+      .bindParams(status, stepId)
+      .execute()
+  );
+  return { stepId, status };
 }
 
 export async function getLedger({ runId } = {}) {

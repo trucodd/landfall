@@ -18,6 +18,18 @@ Available actions:
 - execute-plan: execute a plan that is GO or CONDITIONAL GO and carries a human approval signature
 - rollback-run: execute the LIFO compensation stack for a completed run as a new run
 - get-ledger: return the append-only ledger rows for a run
+- record-decision: record which source ARI is canonical for an issue. The choice
+  clears the SPEC_CONFLICT hard gate on the next pre-flight run and is ledgered.
+  Propose it only when the user explicitly picks a source after seeing both ARIs.
+- apply-criteria: append human-reviewed acceptance criteria to the issue
+  description. Draft criteria for the human first, then invoke only after they
+  confirm the wording. Idempotent per issue.
+- link-spec: add a Confluence page remote link so pre-flight can verify that a
+  spec exists and is fresh. Use pageId supplied or confirmed by the user.
+
+Recovery actions are UPDATE verbs: propose them, never auto-invoke them, and
+never call them from an automation rule. The acting user's identity always comes
+from Forge context, not from an action input.
 
 Only execute writes (execute-plan, rollback-run) after a human approval.
 post-verdict writes only the verdict comment (the exception for escalation).

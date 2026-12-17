@@ -18,5 +18,21 @@ Use when the user asks to land a feature. This skill relies on the same-app tool
 - `execute-plan` — execute only after a valid approval. Without one, the runner
   records a WRITE_BLOCKED audit row and performs no writes.
 
+## Recovery
+
+When pre-flight returns a NO_GO, surface the typed recovery actions and let a
+human choose. Never auto-invoke these UPDATE tools:
+
+- `record-decision` — after the user compares the conflicting ARIs, record the
+  canonical source. Re-run pre-flight; SPEC_CONFLICT should be gone and an
+  INFO finding should name the person who chose it.
+- `apply-criteria` — draft criteria from the bundle first, let the human edit
+  the wording, then write it to the issue. Re-run pre-flight to clear
+  ACCEPTANCE_CRITERIA.
+- `link-spec` — add the Confluence page id the user confirms, then re-run
+  pre-flight to clear SPEC_MISSING.
+
+The loop is: NO_GO → propose → human confirms → recovery action → re-run → GO.
+
 Never mutate product state from the read-only tools. Always show the verdict,
 the plan diffs and the approval scope before executing.

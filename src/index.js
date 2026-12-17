@@ -25,6 +25,11 @@ import {
 } from './exec/approval.js';
 import { executePlan } from './exec/saga.js';
 import { executeRollback } from './exec/rollback.js';
+import {
+  chooseCanonical,
+  applyCriteria,
+  linkSpec,
+} from './exec/recovery.js';
 import { seedDemoData, purgeDemoData } from './demo/seed.js';
 
 function readAction(payload, context) {
@@ -217,6 +222,38 @@ export async function dispatch(payload = {}, context = {}) {
     }
     case 'get-ledger':
       return { ok: true, action: 'get-ledger', ...(await getLedger(input)) };
+
+    // P9-3 recovery actions. All three are UPDATE verbs, so Rovo can only
+    // invoke them from an interactive, consent-bearing conversation. The
+    // accountId is read from platform context, never from the input [S31].
+    case 'record-decision': {
+      const result = await chooseCanonical({
+        issueKey: input.issueKey || context?.extension?.issue?.key,
+        ari: input.ari,
+        accountId: accountIdFrom(payload, context),
+        runId: input.runId,
+      });
+      return { ok: result.ok, action: 'record-decision', ...result };
+    }
+    case 'apply-criteria': {
+      const result = await applyCriteria({
+        issueKey: input.issueKey || context?.extension?.issue?.key,
+        criteria: input.criteria,
+        accountId: accountIdFrom(payload, context),
+        runId: input.runId,
+      });
+      return { ok: result.ok, action: 'apply-criteria', ...result };
+    }
+    case 'link-spec': {
+      const result = await linkSpec({
+        issueKey: input.issueKey || context?.extension?.issue?.key,
+        pageId: input.pageId,
+        title: input.title,
+        accountId: accountIdFrom(payload, context),
+        runId: input.runId,
+      });
+      return { ok: result.ok, action: 'link-spec', ...result };
+    }
     // Dev/judge hooks; not exposed as Rovo actions.
     case 'seed-demo-data':
       return { ok: true, action: 'seed-demo-data', ...(await seedDemoData({

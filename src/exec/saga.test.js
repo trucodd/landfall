@@ -23,3 +23,11 @@ test('no state may mutate the plan after COMPLETED', () => {
   assert.throws(() => assertStateAction('COMPLETED', 'write'));
   assert.throws(() => assertStateAction('COMPLETED', 'defer'));
 });
+
+// P9-6: the VERIFYING allowlist entry now has a real consumer, but it must
+// never become a back door for a second write.
+test('VERIFYING permits only verification, never a product write', () => {
+  assert.doesNotThrow(() => assertStateAction('VERIFYING', 'verify'));
+  assert.throws(() => assertStateAction('VERIFYING', 'write'));
+  assert.throws(() => assertStateAction('VERIFYING', 'defer'));
+});

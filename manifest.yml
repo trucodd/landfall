@@ -39,6 +39,9 @@ modules:
         - execute-plan
         - rollback-run
         - get-ledger
+        - record-decision
+        - apply-criteria
+        - link-spec
       skills:
         - land-a-feature
         - release-readiness-review
@@ -157,6 +160,56 @@ modules:
           type: string
           required: true
           description: The id of the run whose ledger should be returned.
+    # Phase 9 / P9-3: typed human recovery. These are UPDATE verbs, so they can
+    # only be invoked interactively with consent, never by an automation rule.
+    - key: record-decision
+      name: Choose the canonical spec
+      function: landfall-dispatch
+      actionVerb: UPDATE
+      description: >
+        Resolve a spec conflict by recording which source is canonical for
+        this issue. Stored choice clears the conflict hard gate on the next
+        pre-flight run and is ledgered.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: false
+          description: Links the decision to the run that raised it.
+        ari:
+          title: Canonical source ARI
+          type: string
+          required: true
+          description: The page ARI chosen as canonical.
+    - key: apply-criteria
+      name: Apply drafted acceptance criteria
+      function: landfall-dispatch
+      actionVerb: UPDATE
+      description: >
+        Write the human-edited acceptance criteria to the issue description.
+        Ledgered and idempotent per issue; requires human confirmation.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: false
+          description: Links the criteria edit to the run that raised it.
+        criteria:
+          title: Acceptance criteria
+          type: string
+          required: true
+          description: One criterion per line; human-reviewed before invoking.
+    - key: link-spec
+      name: Link a spec to the issue
+      function: landfall-dispatch
+      actionVerb: UPDATE
+      description: Add a Confluence page remote link so pre-flight can verify spec presence and freshness.
+      inputs:
+        pageId:
+          title: Confluence page id
+          type: string
+          required: true
+          description: The id of the Confluence page to link as the spec.
   rovo:skill:
     - key: land-a-feature
       source:

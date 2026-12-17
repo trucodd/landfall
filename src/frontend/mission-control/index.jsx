@@ -144,7 +144,7 @@ export function MissionControl() {
       });
       console.log('Landfall demo seed:', result);
       setStatus(result.seeded
-        ? `Seeded demo issue ${result.issues?.[0]?.key || '(created)'}.`
+        ? `Seeded ${result.issues?.length || 0} issue(s), ${result.pages?.length || 0} page(s) and ${result.linksCreated ?? (result.links || []).filter((link) => link.ok).length} remote link(s); main issue ${result.issues?.[0]?.key || '(created)'}.${result.partial ? ` Errors: ${(result.errors || []).join('; ')}` : ''}`
         : `Seed: ${result.reason || 'no change'}.`);
     } catch (error) {
       console.error('Landfall demo seed failed:', error.message);
@@ -161,7 +161,7 @@ export function MissionControl() {
       });
       console.log('Landfall demo purge:', result);
       setStatus(result.purged
-        ? `Purged ${result.removed || 0} seeded item(s).`
+        ? `Purged ${result.removed || 0} issue(s), removed ${(result.results?.links || []).filter((link) => link.ok).length} remote link(s) and noted ${result.pagesNoted || 0} page(s).`
         : `Purge: ${result.reason || `${result.remaining || 0} remaining`}.`);
     } catch (error) {
       console.error('Landfall demo purge failed:', error.message);
