@@ -52,11 +52,20 @@ test('an empty criteria list leaves the document unchanged', () => {
   assert.deepEqual(appendCriteriaSection(original, ['', '  ']), original);
 });
 
-test('buildSpecRemoteLink is a Confluence source with a page id', () => {
-  const link = buildSpecRemoteLink({ pageId: '321', title: 'Spec' });
-  assert.equal(link.application.type, 'com.atlassian.confluence');
-  assert.equal(link.globalId, 'landfall:pageId=321');
-  assert.match(link.object.url, /\/pages\/321/);
+test('buildSpecRemoteLink uses the shared absolute-URL payload builder', () => {
+  const url = 'https://example.atlassian.net/wiki/spaces/PAY/pages/321';
+  const link = buildSpecRemoteLink({ pageId: '321', title: 'Spec', url });
+  assert.deepEqual(Object.keys(link).sort(), ['globalId', 'object']);
+  assert.equal(link.globalId, 'landfall-demo-page-321');
+  assert.equal(link.object.url, url);
+  assert.match(link.object.url, /^https:\/\//);
+  assert.equal(link.object.title, 'Spec');
+  // Without an absolute url the shared builder refuses to emit an invalid
+  // object, so link-spec fails closed instead of hitting a Jira 400.
+  assert.throws(
+    () => buildSpecRemoteLink({ pageId: '321', title: 'Spec' }),
+    /absolute Confluence URL/
+  );
 });
 
 test('interpretWriteResponse handles the link 4xx path explicitly', () => {

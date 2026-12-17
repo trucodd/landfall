@@ -42,6 +42,7 @@ modules:
         - record-decision
         - apply-criteria
         - link-spec
+        - export-ledger
       skills:
         - land-a-feature
         - release-readiness-review
@@ -210,6 +211,19 @@ modules:
           type: string
           required: true
           description: The id of the Confluence page to link as the spec.
+    - key: export-ledger
+      name: Export run ledger as evidence
+      function: landfall-dispatch
+      actionVerb: CREATE
+      description: >
+        Render a run's ledger as a Confluence evidence page with SOC 2
+        CC7.2/CC8.1 mapping. Idempotent per run.
+      inputs:
+        runId:
+          title: Run id
+          type: string
+          required: false
+          description: The run whose ledger should be exported; defaults to the latest run for the account.
   rovo:skill:
     - key: land-a-feature
       source:
@@ -221,6 +235,7 @@ modules:
           - get-plan
           - approve-plan
           - execute-plan
+          - export-ledger
     - key: release-readiness-review
       source:
         dir: skills/release-readiness-review
@@ -229,6 +244,7 @@ modules:
           - assemble-context
           - preflight-check
           - get-ledger
+          - export-ledger
     - key: close-an-epic
       source:
         dir: skills/close-an-epic

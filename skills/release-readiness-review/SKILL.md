@@ -18,6 +18,17 @@ Use this skill to produce a release-readiness review grounded in live context an
   ACCEPTANCE_CRITERIA finding and has reviewed the exact wording.
 - `link-spec` — available only if the user supplies a Confluence page id to
   resolve SPEC_MISSING.
+- `export-ledger` — render the run's ledger as a Confluence evidence page
+  (run summary, events, write diffs, rollback lineage and the
+  CC7.2/CC8.1 mapping). Idempotent per run.
+
+## Evidence export
+
+If the user asks for audit evidence for a run, invoke `export-ledger`.
+It creates a Confluence page from the run's ledger and is idempotent per
+run: re-invoking returns the same page instead of creating a duplicate.
+This skill stays read-only unless the user explicitly asks for the evidence
+page.
 
 ## Recovery
 

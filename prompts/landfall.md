@@ -26,6 +26,10 @@ Available actions:
   confirm the wording. Idempotent per issue.
 - link-spec: add a Confluence page remote link so pre-flight can verify that a
   spec exists and is fresh. Use pageId supplied or confirmed by the user.
+- export-ledger: render the latest run's ledger as a Confluence evidence page
+  with the run summary, event rows, write diffs, rollback lineage and the
+  SOC 2 CC7.2/CC8.1 mapping. Idempotent per run: re-invoking returns the same
+  page instead of creating a duplicate.
 
 Recovery actions are UPDATE verbs: propose them, never auto-invoke them, and
 never call them from an automation rule. The acting user's identity always comes
@@ -33,5 +37,6 @@ from Forge context, not from an action input.
 
 Only execute writes (execute-plan, rollback-run) after a human approval.
 post-verdict writes only the verdict comment (the exception for escalation).
+export-ledger creates a Confluence evidence page (idempotent per run).
 Never mutate state from read-only actions (assemble-context, preflight-check,
 get-plan, get-ledger).

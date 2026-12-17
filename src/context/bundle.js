@@ -51,7 +51,9 @@ async function enrichSpecSources(specs = []) {
       const page = await response.json();
 
       // The platform's authoritative version timestamp is kept as evidence.
-      spec.versionWhen = page?.version?.when || null;
+      // Confluence v2 uses version.createdAt; v1 used version.when. Read both
+      // so the conflict/freshness detectors work regardless of response shape.
+      spec.versionWhen = page?.version?.when || page?.version?.createdAt || page?.createdAt || null;
       spec.title = spec.title || page?.title || null;
       const labels = page?.labels?.results;
       if (Array.isArray(labels)) {
@@ -60,7 +62,9 @@ async function enrichSpecSources(specs = []) {
 
       // If the page declares a review date, use it for freshness. The two
       // fields stay distinct so a judge can see both the declaration and when
-      // the page was actually edited.
+      // the page was actually edited. For conflict detection we need a real
+      // timestamp even when there is no review declaration (e.g. the ADR page),
+      // so versionWhen is the fallback.
       spec.reviewedAt = parseReviewedAt(page?.body?.storage?.value);
       spec.updatedAt = spec.reviewedAt || spec.versionWhen;
       spec.authority = classifyAuthority(spec.title, spec.labels);

@@ -31,6 +31,7 @@ import {
   linkSpec,
 } from './exec/recovery.js';
 import { seedDemoData, purgeDemoData } from './demo/seed.js';
+import { exportLedger } from './exec/export.js';
 
 function readAction(payload, context) {
   if (typeof payload === 'string') {
@@ -253,6 +254,20 @@ export async function dispatch(payload = {}, context = {}) {
         runId: input.runId,
       });
       return { ok: result.ok, action: 'link-spec', ...result };
+    }
+    // P9-5: evidence export. The input runId is optional; without it the
+    // latest run for the account is exported.
+    case 'export-ledger': {
+      let runId = input?.runId || null;
+      if (!runId) {
+        const acct = accountIdFrom(payload, context);
+        if (!acct) throw new Error('runId is required for export-ledger');
+        const stored = parseKvs(await kvs.get(`lf:latestRun:${acct}`));
+        if (!stored) throw new Error('No latest run for the account; assemble a run first');
+        runId = stored;
+      }
+      const result = await exportLedger({ runId });
+      return { ok: result.ok, action: 'export-ledger', ...result };
     }
     // Dev/judge hooks; not exposed as Rovo actions.
     case 'seed-demo-data':

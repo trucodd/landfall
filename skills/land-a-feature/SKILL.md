@@ -17,6 +17,15 @@ Use when the user asks to land a feature. This skill relies on the same-app tool
   user may sign, and the signature is bound to this plan's scope.
 - `execute-plan` — execute only after a valid approval. Without one, the runner
   records a WRITE_BLOCKED audit row and performs no writes.
+- `export-ledger` — render the latest run's ledger as a Confluence evidence
+  page (run summary, events, write diffs, rollback lineage and the
+  CC7.2/CC8.1 mapping). Idempotent per run.
+
+## Evidence export
+
+When the user asks for the run's audit evidence, invoke `export-ledger`.
+It creates a Confluence page from the run's ledger and is idempotent per
+run: re-invoking returns the same page instead of creating a duplicate.
 
 ## Recovery
 

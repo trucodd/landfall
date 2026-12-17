@@ -110,7 +110,7 @@ export function isRetryableSpaceFailure(status, detail) {
  * read:page:confluence scope. We never call the space-list endpoint, which
  * would need read:space:confluence.
  */
-async function resolveSpaceIds() {
+export async function resolveSpaceIds() {
   const configured = process.env.LANDFALL_DEMO_SPACE_ID;
   if (configured) {
     console.log(`Landfall demo seed: using LANDFALL_DEMO_SPACE_ID=${configured}`);
@@ -222,7 +222,7 @@ async function linkBlocker({ mainKey, blockerKey }) {
 // On a fresh site the first space may exist but reject page creation with
 // 404 "Could not create content with type page". That is a space problem, not
 // a bad request, so we try the next candidate before giving up.
-async function createPage({ spaceIds, title, body }) {
+export async function createPage({ spaceIds, title, body }) {
   const candidates = Array.isArray(spaceIds) ? spaceIds : [spaceIds].filter(Boolean);
   const attempts = [];
   for (const candidate of candidates) {

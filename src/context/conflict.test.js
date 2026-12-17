@@ -91,3 +91,32 @@ test('detectConflict is deterministic for the same input', () => {
   const specs = [FIXTURES.newerAdr, FIXTURES.oldSpec, FIXTURES.unrelated];
   assert.deepEqual(detectConflict(specs), detectConflict(specs));
 });
+
+// Regression (Wave 1 polish): the live seeded LF-19 bundle carried two spec
+// rows with the exact seeded titles. The spec declares "Last reviewed:
+// 2025-06-01" (so its effective timestamp is that review date) and the ADR
+// page was created right after it (strictly newer version.when). The pair
+// must still fire SPEC_CONFLICT.
+test('the exact seeded LF-19 titles produce a spec-vs-newer-ADR conflict', () => {
+  const spec = {
+    id: 'ari:cloud:confluence::page/4947969',
+    title: '[Landfall Demo · LF-19] Payouts v2 Integration Spec',
+    labels: ['landfall-demo-seed'],
+    updatedAt: '2025-06-01T00:00:00.000Z',
+    issueKey: 'LF-19',
+  };
+  const adr = {
+    id: 'ari:cloud:confluence::page/4685827',
+    title: '[Landfall Demo · LF-19] ADR-014 Exactly-once retry semantics',
+    labels: ['landfall-demo-seed'],
+    updatedAt: '2026-12-16T00:00:00.000Z',
+    issueKey: 'LF-19',
+  };
+  assert.equal(classifyAuthority(spec.title, spec.labels), 'spec');
+  assert.equal(classifyAuthority(adr.title, adr.labels), 'decision');
+  const conflict = detectConflict([spec, adr]);
+  assert.ok(conflict, 'expected the seeded spec/ADR pair to conflict');
+  assert.deepEqual(conflict.sources, [spec.id, adr.id]);
+  assert.equal(conflict.updatedAt.older, spec.updatedAt);
+  assert.equal(conflict.updatedAt.newer, adr.updatedAt);
+});

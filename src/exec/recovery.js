@@ -12,6 +12,7 @@
 import kvs from '@forge/kvs';
 import { asUser, route } from '@forge/api';
 import { appendLedgerEvent } from '../resolvers/ledger.js';
+import { buildRemoteLinkBody } from '../demo/pages.js';
 
 const CANONICAL_PREFIX = 'lf:canonical:';
 const CRITERIA_IDEM_PREFIX = 'lf:idem:criteria:';
@@ -96,22 +97,22 @@ export function appendCriteriaSection(description, criteria = []) {
   };
 }
 
-/** Remote-link payload for a human-linked spec page. Pure. */
-export function buildSpecRemoteLink({ pageId, title, spaceKey = 'landfall' } = {}) {
-  const id = String(pageId || '');
-  return {
-    application: { type: 'com.atlassian.confluence' },
-    object: {
-      url: `/wiki/spaces/${encodeURIComponent(spaceKey)}/pages/${id}`,
-      title: String(title || `Spec page ${id}`),
-      icon: {
-        url: 'https://developer.atlassian.com/platform/forge/images/icons/confluence-page-icon.svg',
-        width: 16,
-        height: 16,
-      },
-    },
-    globalId: `landfall:pageId=${id}`,
-  };
+/**
+ * Remote-link payload for a human-linked spec page. Pure. Delegates to the
+ * shared minimal payload builder from src/demo/pages.js so `link-spec` uses
+ * the same absolute-URL contract as the seed remote links: Jira rejects a
+ * relative `object.url` with 400. When no absolute URL can be resolved
+ * (no `url` and no LANDFALL_DEMO_CONFLUENCE_BASE_URL), the shared builder
+ * throws and callers must treat that as a failed link, not a silent 400.
+ */
+export function buildSpecRemoteLink({ pageId, title, spaceKey = 'landfall', url } = {}) {
+  return buildRemoteLinkBody({
+    url,
+    baseUrl: process.env.LANDFALL_DEMO_CONFLUENCE_BASE_URL || '',
+    spaceKey,
+    pageId: String(pageId || ''),
+    title,
+  });
 }
 
 /** Map a product response to a typed outcome without doing any I/O. */
@@ -255,12 +256,21 @@ export async function linkSpec({ issueKey, pageId, accountId, runId, title } = {
   const cached = await readJson(key);
   if (cached) return { ok: true, replayed: true, ...cached, pageId };
 
+  // The payload builder throws when no absolute URL can be resolved; surface
+  // that as a failed link instead of sending a payload Jira will reject.
+  let payload;
+  try {
+    payload = buildSpecRemoteLink({ pageId, title });
+  } catch (error) {
+    return { ok: false, replayed: false, status: null, detail: error.message };
+  }
+
   const response = await asUser().requestJira(
     route`/rest/api/3/issue/${issueKey}/remotelink`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildSpecRemoteLink({ pageId, title })),
+      body: JSON.stringify(payload),
     }
   );
   const body = await responseBody(response);
