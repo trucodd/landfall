@@ -293,6 +293,18 @@
       render: native
       title: Landfall Mission Control
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  # Site-wide Bitbucket companion settings. jira:adminPage is only visible to
+  # Jira administrators, so the webtrigger URL and shared secret stay off the
+  # regular issue panel. The resolver verifies ADMINISTER again at runtime.
+  jira:adminPage:
+    - key: landfall-admin-page
+      resource: landfall-admin
+      resolver:
+        function: landfall-dispatch
+      # UI Kit 2 resource (a .jsx file). Without render: native Forge treats
+      # the resource as Custom UI and expects a directory with index.html.
+      render: native
+      title: Landfall Settings
   confluence:contentAction:
     - key: landfall-spec-sync
       resource: spec-sync-ui
@@ -303,6 +315,8 @@
 resources:
   - key: mission-control-ui
     path: src/frontend/mission-control/index.jsx
+  - key: landfall-admin
+    path: src/frontend/admin/index.jsx
   - key: spec-sync-ui
     path: src/frontend/spec-sync/index.jsx
   - key: landfall-prompt
@@ -332,5 +346,13 @@ permissions:
     - read:content-details:confluence
     - write:confluence-content
     - storage:app
+  # The Bitbucket companion is reached through a Forge webtrigger. Egress is
+  # limited to Atlassian's webtrigger hosts; no Bitbucket workspace scope and
+  # no other external host is needed by this app.
+  external:
+    fetch:
+      backend:
+        - address: '*.webtrigger.atlassian.app'
+        - address: '*.hello.atlassian-dev.net'
 
 

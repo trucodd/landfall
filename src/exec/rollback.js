@@ -26,6 +26,8 @@ import {
   revertTransition,
   deleteOwnComment,
   restorePageVersion,
+  deleteBranch,
+  declinePr,
 } from './inverses.js';
 
 // Extract the Jira issue key from an ARI target like
@@ -77,7 +79,7 @@ async function buildRollbackSteps(runId) {
 
 // Map a plan step to its inverse primitive and the arguments required to
 // call it, using the before/after state captured in the idempotency cache.
-async function inverseForStep(runId, step) {
+async function inverseForStep(runId, step, bridge) {
   // Load the cached outcome for this step.
   const key = idemKey(runId, step.type, step.seq, step.target);
   const cached = await readJson(key);
@@ -113,6 +115,28 @@ async function inverseForStep(runId, step) {
           versionNumber: cached.before?.version,
         },
       };
+    // The forward Bitbucket writes cached the created branch/PR id in their
+    // `after` summary. Those identifiers are the only rollback inputs, and
+    // both inverses go through the signed bridge client.
+    case 'delete-branch':
+      return {
+        skipped: false,
+        fn: deleteBranch,
+        args: {
+          branch: cached.after?.branch || step.diff?.branch || null,
+          bridge,
+        },
+      };
+    case 'decline-pr':
+    case 'decline-and-delete-pr':
+      return {
+        skipped: false,
+        fn: declinePr,
+        args: {
+          prId: cached.after?.prId ?? null,
+          bridge,
+        },
+      };
     default:
       return { skipped: true, reason: `Unknown inverse for step ${step.seq}` };
   }
@@ -122,7 +146,7 @@ async function inverseForStep(runId, step) {
  * Execute the LIFO compensation stack for a completed run as a new run.
  * `accountId` comes from Forge context for the ledger's operator identity.
  */
-export async function executeRollback({ runId } = {}) {
+export async function executeRollback({ runId, bitbucketBridge } = {}) {
   if (!runId) throw new Error('runId is required');
 
   const steps = await buildRollbackSteps(runId);
@@ -162,7 +186,7 @@ export async function executeRollback({ runId } = {}) {
     originalSeq += 1;
 
     // 2. Load the inverse for this step (LIFO order = reverse seq).
-    const inverse = await inverseForStep(runId, step);
+    const inverse = await inverseForStep(runId, step, bitbucketBridge);
     if (inverse.skipped) {
       await setCompensationStatus({ stepId, status: 'SKIPPED' });
       await appendLedgerEvent({

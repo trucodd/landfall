@@ -8,6 +8,7 @@
 
 import { asUser, route } from '@forge/api';
 import { bodyOf, loadBody } from './writes.js';
+import { callBitbucketBridge } from './bitbucket-client.js';
 
 // ---------------------------------------------------------------------------
 // 1. update-issue-fields -> restore the previous labels.
@@ -94,4 +95,34 @@ export async function restorePageVersion({ pageId, versionNumber }) {
     }
   );
   return loadBody(response);
+}
+
+// ---------------------------------------------------------------------------
+// 5/6. Bitbucket companion inverses -> delete the branch and decline the PR.
+//
+// These go through the same signed bridge client as the forward writes. The
+// identifiers come from the saga's idempotency cache (written by writes.js),
+// never from a caller. `bridge` is injectable so unit tests can stay offline.
+// ---------------------------------------------------------------------------
+
+function bridgeOutcome(result) {
+  return {
+    ok: Boolean(result?.ok),
+    status: result?.status ?? (result?.ok ? 200 : 500),
+    body: result?.body ?? null,
+  };
+}
+
+export async function deleteBranch({ branch, bridge = callBitbucketBridge } = {}) {
+  if (!branch) {
+    return { ok: false, status: 400, body: { errorMessages: ['No branch recorded for rollback'] } };
+  }
+  return bridgeOutcome(await bridge('delete-branch', { branch }));
+}
+
+export async function declinePr({ prId, bridge = callBitbucketBridge } = {}) {
+  if (prId === undefined || prId === null) {
+    return { ok: false, status: 400, body: { errorMessages: ['No PR id recorded for rollback'] } };
+  }
+  return bridgeOutcome(await bridge('decline-pr', { prId }));
 }

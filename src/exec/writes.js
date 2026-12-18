@@ -4,13 +4,16 @@
 // saga above this module owns idempotency, retries and compensation ordering;
 // these functions only perform one bounded write and report what they did.
 // Bitbucket writes live in the companion app because workspace scopes cannot
-// be mixed with site scopes [S73].
+// be mixed with site scopes [S73]. Steps 5 and 6 reach that app through the
+// signed bridge client only when the plan says they are executable.
 //
 // A dev-only 429 hook makes the demo's rate-limit beat reproducible: set
 // LANDFALL_FORCE_429_STEP to a step type to fail its first attempt once.
 
 import { asUser, route } from '@forge/api';
 import kvs from '@forge/kvs';
+import { callBitbucketBridge } from './bitbucket-client.js';
+import { LANDFALL_BRANCH } from './plan.js';
 
 export async function bodyOf(response) {
   if (typeof response.text !== 'function') return null;
@@ -215,8 +218,50 @@ export async function updatePageSection({ pageId, diff = {}, runId }) {
   return result;
 }
 
-/** Dispatch one step to its site-scoped write primitive. */
+// ---------------------------------------------------------------------------
+// Bitbucket companion writes (steps 5 and 6).
+//
+// These use the signed webtrigger client instead of a product REST API. The
+// small `after` payloads are what the saga caches and rollback reads: a branch
+// name for step 5 and a PR id (plus its URL when the bridge returns one) for
+// step 6. No secret or webtrigger URL is ever placed in these outcomes.
+// ---------------------------------------------------------------------------
+
+function bridgeOutcome(result, extra = {}) {
+  return {
+    ok: Boolean(result?.ok),
+    status: result?.status ?? (result?.ok ? 200 : 500),
+    body: result?.body ?? null,
+    ...(result?.reason ? { reason: result.reason } : {}),
+    ...extra,
+  };
+}
+
+export async function createBranch({ diff = {}, bridge = callBitbucketBridge } = {}) {
+  const branch = diff.branch || LANDFALL_BRANCH;
+  const result = await bridge('create-branch', { branch });
+  return bridgeOutcome(result, { branch, after: { branch } });
+}
+
+export async function createPrDraft({ diff = {}, bridge = callBitbucketBridge } = {}) {
+  const title = diff.title || 'Landfall: context-complete draft PR';
+  const branch = diff.branch || LANDFALL_BRANCH;
+  const result = await bridge('create-pr-draft', { title, branch });
+  const after = { branch, prId: result?.prId ?? null, url: result?.url ?? null };
+  return bridgeOutcome(result, { ...after, after });
+}
+
+/** Dispatch one step to its write primitive (site-scoped or Bitbucket bridge). */
 export async function performWrite(step, context = {}) {
+  // Defense in depth: deferred steps are ledger-only bookkeeping in the saga,
+  // and a deferred step must never reach a site or bridge write primitive.
+  if (step.deferred) {
+    return {
+      ok: false,
+      status: 400,
+      body: { errorMessages: [`Step ${step.type} is deferred; no write primitive invoked`] },
+    };
+  }
   // Defense in depth: the saga's per-state allowlist already gates this,
   // but the write primitive re-checks its own run state.
   if (context.runState !== 'EXECUTING') {
@@ -240,6 +285,10 @@ export async function performWrite(step, context = {}) {
         diff: step.diff,
         runId,
       });
+    case 'create-branch':
+      return createBranch({ diff: step.diff, bridge: context.bitbucketBridge });
+    case 'create-pr-draft':
+      return createPrDraft({ diff: step.diff, bridge: context.bitbucketBridge });
     default:
       return { ok: false, status: 400, body: { errorMessages: [`No site write for ${step.type}`] } };
   }

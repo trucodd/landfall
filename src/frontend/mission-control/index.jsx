@@ -336,7 +336,8 @@ export function MissionControl() {
         input: { runId },
       });
       setExecution(result);
-      setStatus(`Execution ${result.state}: ${(result.results || []).map((step) => step.state).join(', ')}.`);
+      const reason = result.reason ? ` (${result.reason})` : '';
+      setStatus(`Execution ${result.state}${result.failedStep ? ` at ${result.failedStep}` : ''}${reason}: ${(result.results || []).map((step) => step.state).join(', ')}.`);
     } catch (error) {
       console.error('Landfall execution failed:', error.message);
       setStatus(`Execution error: ${error.message}`);
@@ -993,7 +994,10 @@ export function MissionControl() {
 
                 {execution && (
                   <SectionMessage appearance={execution.ok ? 'success' : 'warning'}>
-                    <Text>{`Execution ${execution.state}: ${(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}`}</Text>
+                    <Text>
+                      {`Execution ${execution.state}${execution.failedStep ? ` at ${execution.failedStep}` : ''}${execution.reason ? `: ${execution.reason}` : ''}`}
+                    </Text>
+                    <Text size="small">{(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}</Text>
                   </SectionMessage>
                 )}
                 {rollback && (

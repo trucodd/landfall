@@ -34,6 +34,13 @@ import { seedDemoData, purgeDemoData } from './demo/seed.js';
 import { exportLedger } from './exec/export.js';
 import { draftCriteria } from './preflight/draft.js';
 import { isHalted, haltKey } from './exec/controls.js';
+import {
+  assertJiraAdmin,
+  getBbConfig,
+  saveBbConfig,
+  clearBbConfig,
+  loadBackendBbConfig,
+} from './resolvers/bb-config.js';
 
 function readAction(payload, context) {
   if (typeof payload === 'string') {
@@ -158,12 +165,24 @@ export async function dispatch(payload = {}, context = {}) {
         return { ok: true, action: 'get-plan', plan, dryRun: [] };
       }
       const { verdict, bundle } = await requireRun(input.runId);
+      // Read the saved companion settings only to decide whether steps 5 and
+      // 6 are executable. The config (including its secret) never enters the
+      // plan or any response; the bridge client loads it again when writing.
+      let bbConfigured = false;
+      try {
+        bbConfigured = (await loadBackendBbConfig()).configured;
+      } catch (error) {
+        // Fail closed: an unreadable setting means the companion stays off,
+        // so the plan keeps the two Bitbucket steps deferred.
+        bbConfigured = false;
+      }
       const plan = buildExecutionPlan({
         bundle,
         verdict: verdict.verdict,
         issueKey: verdict.issueKey,
         pageId: input.pageId,
         repo: input.repo,
+        bbConfigured,
       });
       await kvs.set(`lf:plan:${input.runId}`, JSON.stringify(plan));
       return {
@@ -308,6 +327,25 @@ export async function dispatch(payload = {}, context = {}) {
       const env = process.env.LANDFALL_HALT;
       const halted = isHalted(env, kvsFlag === true || kvsFlag === 'true');
       return { ok: true, action: 'get-halt-status', halted, env: env ?? null, kvs: kvsFlag ?? false };
+    }
+
+    // Bitbucket companion settings. These three actions back the dedicated
+    // jira:adminPage UI. The page is admin-only, but the dispatcher is also
+    // reachable from other modules, so each action verifies ADMINISTER again
+    // with a live asUser() read before touching any configuration [S31].
+    case 'get-bb-config': {
+      await assertJiraAdmin();
+      return { ok: true, action: 'get-bb-config', config: await getBbConfig() };
+    }
+    case 'save-bb-config': {
+      await assertJiraAdmin();
+      const config = await saveBbConfig(input, accountIdFrom(payload, context));
+      return { ok: true, action: 'save-bb-config', config };
+    }
+    case 'clear-bb-config': {
+      await assertJiraAdmin();
+      await clearBbConfig();
+      return { ok: true, action: 'clear-bb-config', config: await getBbConfig() };
     }
 
     // P9-3 recovery actions. All three are UPDATE verbs, so Rovo can only

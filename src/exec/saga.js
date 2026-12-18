@@ -84,6 +84,11 @@ function summarize(outcome) {
     // the inverse of each executed write [S73].
     before: outcome.before ?? null,
     after: outcome.after ?? null,
+    // Bitbucket step identifiers needed by rollback. `url` is the public PR
+    // link returned by the companion, never the webtrigger URL or secret.
+    branch: outcome.branch || null,
+    prId: outcome.prId ?? null,
+    url: outcome.url || null,
   };
 }
 
@@ -103,7 +108,7 @@ async function refuse(runId, reason, eventType, payload) {
  * Execute an approved plan. `accountId` must come from Forge context; it is
  * used both for the signature check and the ledger's approved_by column [S31].
  */
-export async function executePlan({ runId, plan, accountId } = {}) {
+export async function executePlan({ runId, plan, accountId, bitbucketBridge } = {}) {
   if (!runId || !plan) throw new Error('runId and plan are required');
   if (plan.writes.length > MAX_STEPS) throw new Error('plan over budget');
 
@@ -233,6 +238,8 @@ export async function executePlan({ runId, plan, accountId } = {}) {
     verdict: verdict?.verdict,
     sources: verdict?.verdict?.evidence || [],
     runState,
+    // Offline test hook only; production writes use the signed bridge client.
+    bitbucketBridge,
   };
 
   for (const step of plan.writes) {
@@ -311,7 +318,11 @@ export async function executePlan({ runId, plan, accountId } = {}) {
             continue;
           }
         }
-        throw Object.assign(new Error(`Write failed: ${step.type} (${outcome.status})`), { outcome });
+        const reason = outcome?.reason || outcome?.body?.errorMessages?.[0] || `status ${outcome?.status}`;
+        throw Object.assign(
+          new Error(`Write failed: ${step.type} (${outcome?.status}): ${reason}`),
+          { outcome, reason }
+        );
       }
 
       await kvs.set(key, JSON.stringify(summarize(outcome)));
@@ -325,11 +336,13 @@ export async function executePlan({ runId, plan, accountId } = {}) {
       });
       results.push({ seq: step.seq, type: step.type, state: 'OK', status: outcome.status });
     } catch (error) {
+      const reason = error.reason || error.outcome?.reason || error.outcome?.body?.errorMessages?.[0] || error.message;
+      console.error('[bb-bridge] WRITE_FAILED', step.type, reason);
       await appendLedgerEvent({
         runId,
         seq: step.seq,
         eventType: 'WRITE_FAILED',
-        payload: { type: step.type, key, message: error.message },
+        payload: { type: step.type, key, message: error.message, reason },
         durationMs: Date.now() - started,
         outcome: 'FAILED',
       });
@@ -348,7 +361,14 @@ export async function executePlan({ runId, plan, accountId } = {}) {
       }
       await updateRun({ runId, state: 'FAILED' });
       runState = 'FAILED';
-      return { ok: false, runId, state: 'FAILED', failedStep: step.type, results };
+      return {
+        ok: false,
+        runId,
+        state: 'FAILED',
+        failedStep: step.type,
+        reason: error.reason || error.outcome?.reason || error.outcome?.body?.errorMessages?.[0] || error.message,
+        results,
+      };
     }
   }
 

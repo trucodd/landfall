@@ -3,9 +3,15 @@
 // A plan is a data structure the app owns; the model may draft it but never
 // decides what executes. Each write carries a diff, a pre-registered inverse,
 // a risk tier and the ARIs that justify it. Bitbucket steps are part of the
-// six-write demo plan but are marked deferred here: Forge forbids mixing
-// Bitbucket workspace scopes with Jira/Confluence site scopes, so those two
-// writes belong in the companion app documented in the blueprint [S73].
+// six-write demo plan. Forge forbids mixing Bitbucket workspace scopes with
+// Jira/Confluence site scopes, so those two writes are always sent to the
+// companion app. They stay DEFERRED unless an administrator has saved a
+// companion connection (`bbConfigured`), in which case the saga executes them
+// through the signed bridge client [S73].
+
+// One branch name per land, shared by the create-branch step, the draft PR
+// and the rollback inverse so all three refer to the same Bitbucket ref.
+export const LANDFALL_BRANCH = 'feature/landfall-land';
 
 export function pageIdFromAri(ari) {
   if (typeof ari !== 'string') return null;
@@ -13,7 +19,11 @@ export function pageIdFromAri(ari) {
   return match ? match[1] : null;
 }
 
-export function buildExecutionPlan({ bundle, verdict, issueKey, pageId, repo } = {}) {
+// `bbConfigured` defaults to false so a Jira-only install keeps the two
+// Bitbucket steps DEFERRED, exactly as before. The dispatcher passes true only
+// when an administrator has saved a working companion connection.
+export function buildExecutionPlan({ bundle, verdict, issueKey, pageId, repo, bbConfigured = false } = {}) {
+  const bitbucketReady = bbConfigured === true;
   const key = issueKey || bundle?.issueKey || null;
   const specAri = bundle?.sections?.specs?.[0]?.id || null;
   const effectivePageId = pageId || pageIdFromAri(specAri);
@@ -67,22 +77,31 @@ export function buildExecutionPlan({ bundle, verdict, issueKey, pageId, repo } =
       product: 'bitbucket',
       target: repository ? `bitbucket:${repository}` : '',
       risk: 'MEDIUM',
-      diff: { branch: 'feature/landfall-land' },
+      diff: { branch: LANDFALL_BRANCH },
       inverse: { type: 'delete-branch' },
       evidence,
-      deferred: true, // requires the separate Bitbucket companion app
-      deferReason: 'Bitbucket workspace scopes cannot be used with site scopes in one manifest',
+      // Without a saved companion connection these remain ledger-only, as
+      // they were before the Bitbucket bridge was wired in.
+      deferred: !bitbucketReady,
+      deferReason: bitbucketReady
+        ? undefined
+        : 'Bitbucket companion is not configured for this site',
     },
     {
       type: 'create-pr-draft',
       product: 'bitbucket',
       target: repository ? `bitbucket:${repository}` : '',
       risk: 'MEDIUM',
-      diff: { title: 'Landfall: context-complete draft PR' },
-      inverse: { type: 'decline-and-delete-pr' },
+      diff: { title: 'Landfall: context-complete draft PR', branch: LANDFALL_BRANCH },
+      // When the bridge is live the PR step only declines the PR; the
+      // preceding create-branch step separately deletes the branch in LIFO
+      // order. Legacy plans keep the combined inverse type.
+      inverse: { type: bitbucketReady ? 'decline-pr' : 'decline-and-delete-pr' },
       evidence,
-      deferred: true,
-      deferReason: 'Bitbucket workspace scopes cannot be used with site scopes in one manifest',
+      deferred: !bitbucketReady,
+      deferReason: bitbucketReady
+        ? undefined
+        : 'Bitbucket companion is not configured for this site',
     },
   ];
 
