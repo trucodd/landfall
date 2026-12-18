@@ -275,6 +275,35 @@ export async function getLedger({ runId, limit } = {}) {
   };
 }
 
+// Pure trust rules over lf_runs rows. Rollback runs (run_id ending in -rb)
+// are excluded from the completed count and are reported separately, so a
+// rollback never inflates guided autonomy.
+export function summarizeTrust(rows = []) {
+  const all = Array.isArray(rows) ? rows : [];
+  // Main runs are everything that is not a rollback run.
+  const mainRuns = all.filter((row) => !String(row?.run_id || '').endsWith('-rb'));
+  const rollbacks = all.length - mainRuns.length;
+  const completed = mainRuns.filter((row) => row?.state === 'COMPLETED').length;
+
+  let level = 'SHADOW';
+  if (completed >= 1) level = 'SUPERVISED';
+  if (completed >= 5 && rollbacks === 0) level = 'GUIDED_AUTONOMY_ELIGIBLE';
+  return { level, completed, rollbacks, totalRuns: mainRuns.length };
+}
+
+// Read-only trust summary over the existing lf_runs table. No DDL, no writes.
+// `rowsOverride` is a test seam: when supplied it is used instead of the SQL
+// read, so Node unit tests can exercise the level rules without a database.
+export async function getTrustSummary(rowsOverride = null) {
+  if (Array.isArray(rowsOverride)) {
+    return summarizeTrust(rowsOverride);
+  }
+  return withSchemaFallback(async () => {
+    const result = await sql.prepare('SELECT run_id, state FROM lf_runs').execute();
+    return summarizeTrust(result?.rows || []);
+  });
+}
+
 export async function seedSyntheticRun({
   runId = 'lfl-synthetic-1',
   issueAri = 'ari:cloud:jira::issue/DEMO-1',

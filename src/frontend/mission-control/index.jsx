@@ -189,6 +189,36 @@ function outcomeAppearance(outcome) {
   return 'default';
 }
 
+// Blast radius summary for a context bundle. It is a read-only summary of
+// how much the bundle's context covers: blockers (open tickets), specs
+// (shared docs) and goals. The tier drives the lozenge colour so the summary
+// is scannable at a glance.
+function blastRadiusInfo(bundle) {
+  const blockers = (bundle?.sections?.blockers || []).length;
+  const specs = (bundle?.sections?.specs || []).length;
+  const goals = (bundle?.sections?.goals || []).length;
+  const total = blockers + specs + goals;
+  // HIGH when at least four combined items or any goal exists.
+  const tier = total >= 4 || goals > 0 ? 'HIGH' : total >= 2 ? 'MEDIUM' : 'LOW';
+  const clauses = [];
+  if (blockers > 0) clauses.push(`${blockers} linked ticket${blockers === 1 ? '' : 's'}`);
+  if (specs > 0) clauses.push(`${specs} shared spec${specs === 1 ? '' : 's'}`);
+  if (goals > 0) clauses.push(`${goals} goal${goals === 1 ? '' : 's'}`);
+  const text = total > 0 ? clauses.join(' · ') : 'Isolated ticket';
+  const appearance = tier === 'HIGH' ? 'removed' : tier === 'MEDIUM' ? 'moved' : 'success';
+  return { tier, text, appearance };
+}
+
+// Plain-English caption for the trust level summary.
+function trustCaption(trust) {
+  if (!trust) return 'Trust unknown';
+  if (trust.level === 'SHADOW') return 'Shadow Mode (0 completed runs)';
+  if (trust.level === 'SUPERVISED') {
+    return `Supervised (${trust.completed} completed, ${trust.rollbacks} rollbacks)`;
+  }
+  return 'Eligible for Guided Autonomy (5+ clean runs, 0 rollbacks)';
+}
+
 export function MissionControl() {
   const productContext = useProductContext();
   const issueKey = productContext?.extension?.issue?.key || null;
@@ -212,6 +242,8 @@ export function MissionControl() {
   // The two "show technical details" disclosures keep the main view clean.
   const [showTechnical, setShowTechnical] = useState(false);
   const [showRawLedger, setShowRawLedger] = useState(false);
+  // Blast-radius trust summary (read-only resolver action).
+  const [trust, setTrust] = useState(null);
 
   const runId = plan?.runId || verdict?.runId || bundle?.runId || null;
 
@@ -424,6 +456,16 @@ export function MissionControl() {
     }
   };
 
+  // Read-only blast-radius trust summary (new dispatcher action).
+  const refreshTrustStatus = async () => {
+    try {
+      const result = await invoke('landfall-dispatch', { actionKey: 'get-trust-status', input: {} });
+      setTrust(result?.trust || null);
+    } catch (error) {
+      setTrust(null);
+    }
+  };
+
   const toggleHalt = async () => {
     const nextAction = halted ? 'resume-landfall' : 'halt-landfall';
     setStatus(halted ? 'Resuming Landfall...' : 'Halting Landfall...');
@@ -617,6 +659,9 @@ export function MissionControl() {
   const verifiedLabel = execution?.state === 'COMPLETED'
     ? `All ${executableCount} changes verified`
     : (execution?.ok ? `${executableCount} executed change(s)` : `${executableCount} executable change(s) planned`);
+
+  // Blast radius summary for the current bundle (Safety check tab).
+  const blastRadius = bundle ? blastRadiusInfo(bundle) : null;
 
   // ---- table builders (pure render helpers) ----
 
@@ -849,6 +894,12 @@ export function MissionControl() {
                 {`Context captured ${bundle.capturedAt} for ${bundle.issueKey || 'this issue'} (run ${bundle.runId}).`}
               </Text>
             )}
+            {blastRadius && (
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Lozenge appearance={blastRadius.appearance}>{`Blast radius: ${blastRadius.tier}`}</Lozenge>
+                <Text size="small" color="color.text.subtle">{blastRadius.text}</Text>
+              </Inline>
+            )}
             {(bundle?.findings || [])
               .filter((finding) => ['TWG_ERROR', 'EMPTY_BUNDLE', 'BUNDLE_LOSS'].includes(finding.check))
               .map((finding, index) => (
@@ -1052,6 +1103,15 @@ export function MissionControl() {
                   Create or clean up a sample conflicting ticket, blocker, and two Confluence docs
                   to test Landfall safely.
                 </Text>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Lozenge appearance="default">{`Trust level: ${trust ? trust.level : 'UNKNOWN'}`}</Lozenge>
+                  {trust ? (
+                    <Text size="small" color="color.text.subtle">{trustCaption(trust)}</Text>
+                  ) : (
+                    <Text size="small" color="color.text.subtle">No trust summary loaded.</Text>
+                  )}
+                </Inline>
+                <Button appearance="link" onClick={refreshTrustStatus}>Refresh trust level</Button>
                 <Inline space="space.100" shouldWrap>
                   <Button onClick={seedDemoData}>Seed demo data</Button>
                   <Button onClick={purgeDemoData}>Purge demo data</Button>

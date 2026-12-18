@@ -10,7 +10,7 @@
 // consent-bearing actions [S70].
 
 import kvs from '@forge/kvs';
-import { getLedger, seedSyntheticRun } from './resolvers/ledger.js';
+import { getLedger, seedSyntheticRun, getTrustSummary } from './resolvers/ledger.js';
 import { assembleBundle } from './context/bundle.js';
 import { evaluate } from './preflight/engine.js';
 import { loadPreflightFacts } from './preflight/facts.js';
@@ -354,6 +354,11 @@ export async function dispatch(payload = {}, context = {}) {
       }
       const result = await exportLedger({ runId });
       return { ok: result.ok, action: 'export-ledger', ...result };
+    }
+    // Read-only blast-radius trust summary (dev/judge hook).
+    case 'get-trust-status': {
+      const trust = await getTrustSummary();
+      return { ok: true, action: 'get-trust-status', trust };
     }
     // Dev/judge hooks; not exposed as Rovo actions.
     case 'seed-demo-data':

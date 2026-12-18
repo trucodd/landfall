@@ -48,6 +48,18 @@
         - land-a-feature
         - release-readiness-review
         - close-an-epic
+  rovo:mcp:
+    - key: landfall-mcp
+      name: Landfall MCP
+      tools:
+        - assemble-context
+        - preflight-check
+        - get-plan
+        - approve-plan
+        - execute-plan
+        - rollback-run
+        - get-ledger
+        - export-ledger
   action:
     - key: assemble-context
       name: Assemble context bundle
