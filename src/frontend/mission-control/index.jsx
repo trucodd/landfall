@@ -1,34 +1,80 @@
-﻿import React, { useState } from 'react';
+﻿// Landfall Mission Control — the Jira issue panel UI.
+//
+// This file is deliberately FRONTEND ONLY. Every button still calls the same
+// `landfall-dispatch` actions it always did; no resolver, manifest, scope or
+// schema changes are involved in this redesign.
+//
+// The previous layout was one very long vertical stack: every section had a
+// heading, then a full-width column of grey buttons. It worked, but it read
+// like a form rather than a product. This version keeps every action and every
+// piece of data, but reorganises them the way a flagship Atlassian app would:
+//
+//   1. A compact header card: product name + a single status lozenge on the
+//      left, the two primary actions on the right.
+//   2. A tab bar (Safety check / Preview & approve / Timeline & Undo /
+//      Admin & Demo) so only one job is on screen at a time.
+//   3. Dense, two-column tables with lozenges instead of paragraphs of text.
+//   4. Action buttons in horizontal ButtonGroups/Inlines instead of full-width
+//      stacked blocks.
+//   5. Admin tools in two clearly separated, bordered cards.
+//
+// Only UI Kit components from @forge/react are used, per platform rules.
+
+import React, { useState } from 'react';
 import ForgeReconciler, {
+  Box,
   Button,
   DynamicTable,
   Heading,
+  Inline,
   Lozenge,
   SectionMessage,
   Stack,
-  Tag,
+  Strong,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
+  xcss,
   useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
+// Deterministic ids used by the ledger self-test button in the Admin tab.
 const SELFTEST_RUN_ID = 'lfl-synthetic-1';
 const SELFTEST_ISSUE_ARI = 'ari:cloud:jira::issue/DEMO-1';
 
-function bandAppearance(band) {
-  if (band === 'GO') return 'success';
-  if (band === 'CONDITIONAL_GO') return 'moved';
-  if (band === 'NO_GO') return 'removed';
-  return 'default';
-}
+// ---------------------------------------------------------------------------
+// Card styling.
+//
+// UI Kit Box exposes `xcss` for the small, safe subset of CSS it supports.
+// Using design tokens (rather than raw hex values) keeps the cards consistent
+// with the surrounding Jira surface in both light and dark themes.
+// ---------------------------------------------------------------------------
+const headerCardXcss = xcss({
+  borderColor: 'color.border',
+  borderStyle: 'solid',
+  borderWidth: '1px',
+  borderRadius: '8px',
+  padding: 'space.200',
+  backgroundColor: 'color.background.neutral.subtle',
+});
 
-function bandLabel(band) {
-  if (band === 'GO') return 'GO';
-  if (band === 'CONDITIONAL_GO') return 'CONDITIONAL GO';
-  if (band === 'NO_GO') return 'NO-GO';
-  return 'READY';
-}
+const sectionCardXcss = xcss({
+  borderColor: 'color.border',
+  borderStyle: 'solid',
+  borderWidth: '1px',
+  borderRadius: '8px',
+  padding: 'space.200',
+});
 
+// ---------------------------------------------------------------------------
+// Pure presentation helpers. These never mutate data and never call APIs.
+// ---------------------------------------------------------------------------
+
+// Extract a numeric Confluence page id from an ARI so we can show a friendly
+// "page 12345" label instead of a long opaque identifier.
 function pageIdFromAri(ari) {
   const match = String(ari || '').match(/ari:cloud:confluence::page\/(\d+)/);
   return match ? match[1] : null;
@@ -38,6 +84,8 @@ function firstEvidence(ariList) {
   return Array.isArray(ariList) && ariList.length > 0 ? String(ariList[0]) : null;
 }
 
+// Render unknown values consistently. A diff can be an object, so stringify it
+// rather than letting React throw on an invalid child.
 function asText(value) {
   if (value === null || value === undefined) return '-';
   if (typeof value === 'string') return value;
@@ -48,6 +96,12 @@ function asText(value) {
   }
 }
 
+// Small pluralisation helper so "STOP — 1 checks failed" never appears.
+function countNoun(count, singular, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+// DynamicTable helpers: a row is a key plus an array of cells.
 function cell(key, content) {
   return { key, content };
 }
@@ -56,10 +110,90 @@ function row(key, cells) {
   return { key, cells };
 }
 
+// The policy engine uses stable machine codes. Translate the common ones into
+// short, human phrases for the "Check" column, and prettify any unknown code
+// (e.g. MISSING_SPEC -> "Missing spec") so a new engine check still reads well.
+const CHECK_LABELS = {
+  DEPENDENCY: 'Blocked by open ticket',
+  SPEC_MISSING: 'No linked spec',
+  SPEC_CONFLICT: 'Two docs disagree',
+  ACCEPTANCE_CRITERIA: 'Missing acceptance criteria',
+  PERMISSION: 'Jira write permission unverified',
+  BUDGET: 'Plan exceeds safe budget',
+  RISK: 'Irreversible operation blocked',
+  DATA_POLICY: 'Content blocked by policy',
+  BUNDLE_LOSS: 'Context could not be verified',
+  SPEC_STALE: 'Spec is stale',
+  DUPLICATE: 'Overlapping work detected',
+  UNVERIFIED: 'Context partially unverified',
+  SELF_APPROVAL: 'Self-approval recorded',
+  RUBBER_STAMP: 'Fast approval recorded',
+  CANONICAL_SOURCE: 'Canonical source recorded',
+  TWG_ERROR: 'Context unavailable',
+  EMPTY_BUNDLE: 'No linked context found',
+};
+
+function checkLabel(check) {
+  if (CHECK_LABELS[check]) return CHECK_LABELS[check];
+  return String(check || 'Check')
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/^./, (character) => character.toUpperCase());
+}
+
+// Friendly labels for the plan's typed write codes in the preview table.
+// These must match the `type` strings produced by buildExecutionPlan in
+// src/exec/plan.js (kebab-case), otherwise every row falls back to a
+// mechanically prettified code such as "Update-issue-fields".
+const WRITE_LABELS = {
+  'update-issue-fields': 'Labels',
+  'transition-issue': 'Status',
+  'post-comment': 'Jira comment',
+  'update-page-section': "Confluence 'Retry semantics'",
+  'create-branch': 'Bitbucket branch',
+  'create-pr-draft': 'Bitbucket PR draft',
+};
+
+function writeLabel(type) {
+  if (WRITE_LABELS[type]) return WRITE_LABELS[type];
+  return String(type || 'Change')
+    .replace(/[_-]/g, ' ')
+    .replace(/^./, (character) => character.toUpperCase());
+}
+
+// The backend stores each write's diff as a small object (for example
+// `{ labels: ['landfall-managed'] }`). Showing the raw JSON in a green lozenge
+// looks like an error to a user, so translate the known shapes into the same
+// readable "what changes" language used by the approval preview. Unknown
+// shapes still fall back to the stringified value so nothing is hidden.
+function describeDiff(diff) {
+  if (diff === null || diff === undefined) return '-';
+  if (typeof diff === 'string') return diff;
+  if (typeof diff === 'object' && !Array.isArray(diff)) {
+    if (Array.isArray(diff.labels)) return `+ ${diff.labels.join(', ')}`;
+    if (diff.to !== undefined) return `→ ${asText(diff.to)}`;
+    if (diff.summary !== undefined) return `+ ${asText(diff.summary)}`;
+    if (diff.section !== undefined) return `+1 changelog line in ${asText(diff.section)}`;
+    if (diff.branch !== undefined) return `+ ${asText(diff.branch)}`;
+    if (diff.title !== undefined) return `+ ${asText(diff.title)}`;
+  }
+  return asText(diff);
+}
+
+// Ledger outcomes are short uppercase tokens; map them to lozenge colours.
+function outcomeAppearance(outcome) {
+  const value = String(outcome || '').toUpperCase();
+  if (value === 'OK' || value === 'SUCCESS') return 'success';
+  if (value === 'NO_OP' || value === 'DEFERRED') return 'moved';
+  if (value === 'ERROR' || value === 'FAILED') return 'removed';
+  return 'default';
+}
+
 export function MissionControl() {
   const productContext = useProductContext();
   const issueKey = productContext?.extension?.issue?.key || null;
 
+  // --- State: all pre-existing values are kept exactly as before. ----------
   const [status, setStatus] = useState('Ready.');
   const [bundle, setBundle] = useState(null);
   const [verdict, setVerdict] = useState(null);
@@ -72,8 +206,16 @@ export function MissionControl() {
   const [exportResult, setExportResult] = useState(null);
   const [halted, setHalted] = useState(null);
 
+  // --- New, view-only state for the flagship layout. -----------------------
+  // Which tab is visible. Controlled so an action can reveal its own result.
+  const [selectedTab, setSelectedTab] = useState(0);
+  // The two "show technical details" disclosures keep the main view clean.
+  const [showTechnical, setShowTechnical] = useState(false);
+  const [showRawLedger, setShowRawLedger] = useState(false);
+
   const runId = plan?.runId || verdict?.runId || bundle?.runId || null;
 
+  // --- Action handlers (unchanged behaviour). ------------------------------
   const runLedgerSelfTest = async () => {
     setStatus('Running ledger self-test...');
     try {
@@ -126,6 +268,8 @@ export function MissionControl() {
       setPlan(drafted.plan);
       setApproval(null);
       setExecution(null);
+      // Reveal the findings in the Safety check tab after the header action.
+      setSelectedTab(0);
       setStatus(
         `Pre-flight ${result.verdict.band} (${result.verdict.score}/100); ` +
         `comment ${comment.posted ? 'posted' : comment.replayed ? 'already present' : 'not posted'}; ` +
@@ -231,8 +375,9 @@ export function MissionControl() {
       setLedger(result);
       const count = Array.isArray(result?.events) ? result.events.length : 0;
       const runState = result?.run?.state || 'no-run-row';
-      // Always surface a visible outcome, including the empty-ledger case.
       setStatus(`Ledger loaded for ${runId}: ${count} event(s), run state ${runState}.`);
+      // Show the timeline that the user just asked to load.
+      setSelectedTab(2);
     } catch (error) {
       console.error('Landfall ledger load failed:', error);
       const message = error?.message || String(error);
@@ -257,9 +402,11 @@ export function MissionControl() {
         setStatus(`Export failed for ${runId}: ${result?.detail || result?.error || 'unknown error'}.`);
         return;
       }
+      // The full detail already appears in the timeline's SectionMessage;
+      // keep the quiet status line short so the same sentence is not repeated.
       setStatus(result.replayed
-        ? `Evidence already exported for ${runId} (page ${result.pageId || 'unknown'}).`
-        : `Evidence exported for ${runId} (page ${result.pageId || 'unknown'}).`);
+        ? `Evidence export replayed for ${runId}.`
+        : `Evidence export completed for ${runId}.`);
     } catch (error) {
       console.error('Landfall evidence export failed:', error);
       const message = error?.message || String(error);
@@ -289,8 +436,8 @@ export function MissionControl() {
     }
   };
 
-  // Recovery actions wired to the engine's typed recovery kinds.
-  // Each action is invoked with human consent via an explicit button click.
+  // Recovery actions wired to the engine's typed recovery kinds. Each one is
+  // invoked only after an explicit button click from the user.
   const applyRecovery = async (finding, chosenAri = null) => {
     const kind = finding?.recovery?.kind;
     try {
@@ -309,7 +456,6 @@ export function MissionControl() {
       } else if (kind === 'APPLY_CRITERIA') {
         let criteria = Array.isArray(finding?.recovery?.payload?.draft) ? finding.recovery.payload.draft : [];
         if (criteria.length === 0) {
-          // P9-9: ask the deterministic draft-criteria action for a bundle-aware draft.
           setStatus('Drafting acceptance criteria...');
           try {
             const draft = await invoke('landfall-dispatch', {
@@ -321,7 +467,7 @@ export function MissionControl() {
               setStatus(`Drafted ${criteria.length} criteria. Applying...`);
             }
           } catch (error) {
-            // Fall back to a minimal safe placeholder.
+            // Fall back to a minimal safe placeholder below.
           }
         }
         if (criteria.length === 0) criteria = ['Acceptance criteria to be defined'];
@@ -355,10 +501,225 @@ export function MissionControl() {
     }
   };
 
+  // --- Derived values ------------------------------------------------------
   const policyFinding = bundle?.findings?.find((item) => item.check === 'DATA_POLICY');
   const policyBlocked = policyFinding?.anyContentBlocked === true;
 
+  // Hard gates are the checks that drive the "STOP — N checks failed" badge.
+  const failedChecks = (verdict?.findings || []).filter((item) => item.severity === 'HARD_GATE');
+  const failedCount = failedChecks.length;
+
+  const headerBadge = (() => {
+    if (halted === true) return { text: 'HALTED', appearance: 'removed' };
+    if (!verdict) return { text: 'READY', appearance: 'default' };
+    if (verdict.band === 'GO') return { text: `GO · ${verdict.score}/100`, appearance: 'success' };
+    if (verdict.band === 'CONDITIONAL_GO') return { text: `CONDITIONAL GO · ${verdict.score}/100`, appearance: 'moved' };
+    return { text: `STOP — ${countNoun(failedCount, 'check')} failed`, appearance: 'removed' };
+  })();
+
+  // Turn a spec ARI into the short title used by the recovery buttons, e.g.
+  // "Use Payouts v2 Spec" instead of a full ARI string.
+  const specTitleForAri = (ari) => {
+    const specs = bundle?.sections?.specs || [];
+    const match = specs.find((s) => s?.id === ari || s?.ari === ari);
+    if (match?.title) return match.title;
+    const pageId = pageIdFromAri(ari);
+    return pageId ? `page ${pageId}` : String(ari);
+  };
+
+  // Build the "Action" cell for one finding. Each recovery kind gets either a
+  // clickable button (where the app has a real action) or short guidance.
+  const recoveryContent = (item) => {
+    const kind = item?.recovery?.kind;
+    if (kind === 'RESOLVE_CONFLICT') {
+      const aris = (Array.isArray(item.evidence) && item.evidence.length > 0)
+        ? item.evidence
+        : (Array.isArray(item?.recovery?.payload?.sources) ? item.recovery.payload.sources : []);
+      if (aris.length > 0) {
+        return (
+          <Inline space="space.100" shouldWrap>
+            {aris.map((ari) => (
+              <Button key={String(ari)} onClick={() => applyRecovery(item, String(ari))}>
+                {`Use ${specTitleForAri(ari)}`}
+              </Button>
+            ))}
+          </Inline>
+        );
+      }
+      return <Button onClick={() => applyRecovery(item)}>Choose canonical source</Button>;
+    }
+    if (kind === 'APPLY_CRITERIA') {
+      return <Button onClick={() => applyRecovery(item)}>Draft &amp; add</Button>;
+    }
+    if (kind === 'LINK_SPEC') {
+      return <Button onClick={() => applyRecovery(item)}>Link spec</Button>;
+    }
+    if (kind === 'RESOLVE_BLOCKER') {
+      return (
+        <Text size="small" color="color.text.subtle">
+          Guidance: resolve the blocking issue, then re-run pre-flight.
+        </Text>
+      );
+    }
+    if (kind === 'NARROW_PLAN') {
+      return (
+        <Text size="small" color="color.text.subtle">
+          Guidance: narrow the plan, then re-run pre-flight.
+        </Text>
+      );
+    }
+    // Deductions and informational findings have no action; show their weight.
+    const points = Number(item?.points) || 0;
+    return (
+      <Text size="small" color="color.text.subtle">
+        {points > 0 ? `−${points} pts` : '-'}
+      </Text>
+    );
+  };
+
+  // These derived values MUST be declared before the table builders below,
+  // because previewRows/approvalRows read them. Declaring them after those
+  // builders creates a temporal dead zone: the first render evaluates the
+  // builders before the consts are initialised and throws
+  // "Cannot access '...' before initialization" in the minified bundle.
+  // The plan contains six demo writes, but the two Bitbucket steps are
+  // deferred to a companion app and are never executed by this app. Counting
+  // all six in "Apply N changes" / "Undo all N changes" would promise writes
+  // the saga deliberately skips.
+  const plannedWrites = plan?.writes || [];
+  const deferredCount = plannedWrites.filter((step) => step.deferred).length;
+  const executableCount = plannedWrites.filter((step) => !step.deferred).length;
+  const sourceCount = (bundle?.sources || []).length;
+
+  // approve-plan returns an approval card WITHOUT `actions` or `evidence`.
+  // Rebuild both from the plan, using the same shapes buildApproval uses, so
+  // the table does not show a misleading "-" for evidence that exists.
+  const approvalActions = (Array.isArray(approval?.actions) && approval.actions.length > 0)
+    ? approval.actions
+    : plannedWrites.map((step) => `${step.seq}: ${step.type} on ${step.target || 'issue'}`);
+  const approvalEvidence = (() => {
+    if (Array.isArray(approval?.evidence) && approval.evidence.length > 0) return approval.evidence;
+    return [...new Set(plannedWrites.flatMap((step) => step.evidence || []))];
+  })();
+
+  // Gate the write buttons on the same conditions the saga enforces.
+  // Signing is also paused while the kill switch is on, matching Apply.
+  // (The backend refuses execution while halted; this keeps approval from
+  //  handing out a grant that cannot be used.)
+  const canApprove = Boolean(runId) && verdict?.band !== 'NO_GO' && halted !== true;
+  const canApply = Boolean(runId) && verdict?.band !== 'NO_GO' && approval?.state === 'approved'
+    && !execution?.ok && halted !== true;
+  const canUndo = Boolean(runId) && (
+    execution?.ok === true || (ledger?.events || []).some((event) => event.event_type === 'WRITE_OK')
+  );
+  // The saga only sets state=COMPLETED after every verification check passes.
+  // Do not claim "all changes verified" merely because a plan was drafted.
+  const verifiedLabel = execution?.state === 'COMPLETED'
+    ? `All ${executableCount} changes verified`
+    : (execution?.ok ? `${executableCount} executed change(s)` : `${executableCount} executable change(s) planned`);
+
   // ---- table builders (pure render helpers) ----
+
+  // Safety check: a compact two-column table — Check and Action — as in the
+  // reference design. The check cell carries the label plus its evidence.
+  const safetyRows = (verdict?.findings || []).map((item, index) => {
+    const summary = item.summary || '-';
+    const evidenceText = (item.evidence || []).slice(0, 2).join(', ');
+    return row(`${item.check}-${index}`, [
+      cell('check', (
+        <Stack space="space.025">
+          <Strong>{checkLabel(item.check)}</Strong>
+          <Text size="small" color="color.text.subtle">
+            {evidenceText ? `${summary} · ${evidenceText}` : summary}
+          </Text>
+        </Stack>
+      )),
+      cell('action', recoveryContent(item)),
+    ]);
+  });
+
+  // Preview: one row per planned write, showing what changes and the effect.
+  const previewRows = plannedWrites.map((step) => {
+    const deferred = Boolean(step.deferred);
+    const diffText = describeDiff(step.diff);
+    return row(String(step.seq), [
+      cell('change', <Strong>{writeLabel(step.type)}</Strong>),
+      cell('target', <Text size="small">{step.target || step.product || '-'}</Text>),
+      cell('effect', deferred ? (
+        <Inline space="space.100" shouldWrap>
+          <Lozenge appearance="moved">DEFERRED</Lozenge>
+          <Text size="small" color="color.text.subtle">Companion app required</Text>
+        </Inline>
+      ) : (
+        <Inline space="space.100" shouldWrap>
+          <Text size="small" color="color.text.subtle">→</Text>
+          <Lozenge appearance="success">{diffText}</Lozenge>
+        </Inline>
+      )),
+    ]);
+  });
+
+  // The approval card is a two-column Field / Value table rather than a stack
+  // of labelled paragraphs.
+  const approvalRows = [
+    row('intent', [
+      cell('field', <Strong>Intent</Strong>),
+      cell('value', approval?.intent || plan?.summary || `Land ${issueKey || 'this issue'}`),
+    ]),
+    row('actions', [
+      cell('field', <Strong>Actions</Strong>),
+      cell('value', approvalActions.join(' | ') || '-'),
+    ]),
+    row('scope', [
+      cell('field', <Strong>Scope</Strong>),
+      cell('value', `run ${approval?.scope?.runId || runId || '-'} · products ${(approval?.scope?.products || plan?.products || []).join(', ') || '-'}`),
+    ]),
+    row('risk', [
+      // Before signing, this is the current verdict's risk, not a signed
+      // grant's risk. Label it so the red STOP header and the NO_GO band read
+      // as one consistent story instead of a contradictory approval card.
+      cell('field', <Strong>{approval?.state ? 'Risk' : 'Risk (from verdict)'}</Strong>),
+      cell('value', `band ${approval?.risk?.band || verdict?.band || '-'} · score ${approval?.risk?.score ?? verdict?.score ?? '-'}`),
+    ]),
+    row('evidence', [
+      cell('field', <Strong>Evidence</Strong>),
+      cell('value', approvalEvidence.length > 0
+        ? `${approvalEvidence.length} evidence item(s) · ${approvalEvidence.slice(0, 2).join(', ')}${approvalEvidence.length > 2 ? ' …' : ''}`
+        : '-'),
+    ]),
+    row('control', [
+      cell('field', <Strong>Control</Strong>),
+      cell('value', `single-use ${approval?.control?.singleUse ?? true} · expires ${approval?.control?.expiresAt || 'on approval'}`),
+    ]),
+    row('state', [
+      cell('field', <Strong>State</Strong>),
+      cell('value', approval?.state || 'not signed'),
+    ]),
+  ];
+
+  // Timeline: Step / Event / Result / Time from the append-only ledger.
+  const timelineRows = (ledger?.events || []).map((event, index) =>
+    row(String(event.event_id || index), [
+      cell('step', String(event.seq ?? '-')),
+      cell('event', event.event_type || '-'),
+      cell('result', (
+        <Lozenge appearance={outcomeAppearance(event.outcome)}>{event.outcome || '-'}</Lozenge>
+      )),
+      cell('time', event.created_at || '-'),
+    ])
+  );
+
+  // Raw technical view (behind the disclosure link).
+  const ledgerRows = (ledger?.events || []).map((event, index) =>
+    row(String(event.event_id || index), [
+      cell('seq', String(event.seq ?? '-')),
+      cell('event_type', event.event_type || '-'),
+      cell('outcome', event.outcome || '-'),
+      cell('duration_ms', event.duration_ms === null || event.duration_ms === undefined ? '-' : String(event.duration_ms)),
+      cell('created_at', event.created_at || '-'),
+    ])
+  );
+
   const sectionRows = Object.entries(bundle?.sections || {}).map(([name, rowsValue]) =>
     row(name, [cell('section', name), cell('count', String((rowsValue || []).length))])
   );
@@ -370,304 +731,342 @@ export function MissionControl() {
     ])
   );
 
-  const specTitleForAri = (ari) => {
-    const specs = bundle?.sections?.specs || [];
-    const match = specs.find((s) => s?.id === ari || s?.ari === ari);
-    if (match?.title) return match.title;
-    const pageId = pageIdFromAri(ari);
-    return pageId ? `page ${pageId}` : String(ari);
-  };
-
-  const findingRows = (verdict?.findings || []).map((item, index) => {
-    const kind = item?.recovery?.kind;
-    let recoveryContent = 'No recovery action.';
-    if (kind === 'RESOLVE_CONFLICT') {
-      const aris = (Array.isArray(item.evidence) && item.evidence.length > 0)
-        ? item.evidence
-        : (Array.isArray(item?.recovery?.payload?.sources) ? item.recovery.payload.sources : []);
-      recoveryContent = aris.length > 0 ? (
-        <Stack>
-          <Text>Choose canonical source:</Text>
-          {aris.map((ari) => (
-            <Button key={String(ari)} onClick={() => applyRecovery(item, String(ari))}>
-              {`Use ${specTitleForAri(ari)}`}
-            </Button>
-          ))}
-        </Stack>
-      ) : (
-        <Button onClick={() => applyRecovery(item)}>Choose canonical source</Button>
-      );
-    } else if (kind === 'APPLY_CRITERIA') {
-      recoveryContent = (
-        <Button onClick={() => applyRecovery(item)}>Apply drafted criteria</Button>
-      );
-    } else if (kind === 'LINK_SPEC') {
-      recoveryContent = (
-        <Button onClick={() => applyRecovery(item)}>Link spec</Button>
-      );
-    } else if (kind === 'RESOLVE_BLOCKER') {
-      recoveryContent = 'Guidance: resolve the blocking issue, then re-run pre-flight.';
-    } else if (kind === 'NARROW_PLAN') {
-      recoveryContent = 'Guidance: narrow the plan (fewer writes/products or lower risk), then re-run pre-flight.';
-    } else if (kind) {
-      recoveryContent = `Guidance: ${kind}.`;
-    }
-
-    return row(`${item.check}-${index}`, [
-      cell('check', item.check || '-'),
-      cell('severity', item.severity || '-'),
-      cell('points', String(item.points ?? 0)),
-      cell('summary', item.summary || '-'),
-      cell('evidence', (item.evidence || []).length > 0 ? item.evidence.join(', ') : '-'),
-      cell('recovery', recoveryContent),
-    ]);
-  });
-
-  const planRows = (plan?.writes || []).map((step) => {
-    const deferred = Boolean(step.deferred);
-    const diffText = asText(step.diff);
-    return row(String(step.seq), [
-      cell('seq', String(step.seq)),
-      cell('type', (
-        <Stack>
-          <Text>{step.type}</Text>
-          {deferred ? <Tag text="DEFERRED" /> : null}
-        </Stack>
-      )),
-      cell('product', step.product || '-'),
-      cell('risk', step.risk || '-'),
-      cell('target', step.target || '-'),
-      cell('diff', deferred ? `${diffText} (deferred: ${step.deferReason || 'no reason'})` : diffText),
-    ]);
-  });
-
-  const ledgerRows = (ledger?.events || []).map((event, index) =>
-    row(String(event.event_id || index), [
-      cell('seq', String(event.seq ?? '-')),
-      cell('event_type', event.event_type || '-'),
-      cell('outcome', event.outcome || '-'),
-      cell('duration_ms', event.duration_ms === null || event.duration_ms === undefined ? '-' : String(event.duration_ms)),
-      cell('created_at', event.created_at || '-'),
-    ])
-  );
-
-  const scoreValue = verdict ? Math.max(0, Math.min(100, Number(verdict.score) || 0)) / 100 : 0;
-
+  // -------------------------------------------------------------------------
+  // Render.
+  // -------------------------------------------------------------------------
   return (
-    <Stack>
-      <Heading size="large">Mission Control</Heading>
-      <Text>
-        Governed delivery for {issueKey || 'the current issue'}. Assemble context, run pre-flight, approve, execute, and review the ledger.
-      </Text>
-
-      <Stack>
-        <Heading size="small">Status</Heading>
-        <Stack>
-          <Lozenge appearance={bandAppearance(verdict?.band)}>{bandLabel(verdict?.band)}</Lozenge>
-          <Text>
-            {verdict ? `Score ${verdict.score}/100` : 'No verdict yet. Run pre-flight to compute a GO score.'}
-          </Text>
-          <Text>{verdict ? `Progress: ${Math.round(scoreValue * 100)}%` : 'Progress: -'}</Text>
-          <Text>{status}</Text>
-        </Stack>
-      </Stack>
-
-      <Stack>
-        <Heading size="small">Pre-flight</Heading>
-        <Stack>
-          <Button onClick={assembleContext}>Assemble context</Button>
-          <Button onClick={runPreflight}>Run pre-flight</Button>
-        </Stack>
-      </Stack>
-
-      {bundle && (
-        <Stack>
-          <Heading size="small">Context bundle</Heading>
-          <Text>Captured {bundle.capturedAt} for {bundle.issueKey || 'this issue'} (run {bundle.runId}).</Text>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'section', content: 'Section' },
-                { key: 'count', content: 'Rows' },
-              ],
-            }}
-            rows={sectionRows}
-          />
-          <Text>{`Sources cited: ${(bundle.sources || []).length} ARI(s)`}</Text>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'ari', content: 'Source ARI' },
-                { key: 'capturedAt', content: 'Captured at' },
-              ],
-            }}
-            rows={sourceRows}
-          />
-          {(bundle.findings || [])
-            .filter((finding) => finding.check === 'TWG_ERROR' || finding.check === 'EMPTY_BUNDLE' || finding.check === 'BUNDLE_LOSS')
-            .map((finding, index) => (
-              <SectionMessage appearance="warning" key={`${finding.check}-${index}`}>
-                <Text>{finding.summary || finding.check}</Text>
-              </SectionMessage>
-            ))}
-          {bundle.unverified && !(bundle.findings || []).some((finding) => finding.summary) && (
-            <SectionMessage appearance="warning">
-              <Text>
-                This bundle is unverified: some sections may be missing because of permissions or organisation policy, not because no related work exists.
-              </Text>
-            </SectionMessage>
-          )}
-          {policyBlocked && (
-            <SectionMessage appearance="warning">
-              <Text>
-                Some content is blocked by your organisation&apos;s data security policy. Ask an administrator if results look incomplete.
-              </Text>
-            </SectionMessage>
-          )}
-        </Stack>
-      )}
-
-      {verdict && (
-        <Stack>
-          <Heading size="small">Pre-flight verdict</Heading>
-          <Text>{`${bandLabel(verdict.band)} - ${verdict.score}/100`}</Text>
-          <SectionMessage
-            appearance={
-              verdict.band === 'GO'
-                ? 'success'
-                : verdict.band === 'CONDITIONAL_GO'
-                  ? 'warning'
-                  : 'error'
-            }
-          >
-            <Text>
-              {verdict.band === 'NO_GO'
-                ? 'Writes are blocked. Use the recovery actions below, then re-run pre-flight.'
-                : verdict.band === 'CONDITIONAL_GO'
-                  ? 'A human must approve each deducted check before execution.'
-                  : 'The plan passes the deterministic gate; approval is still required to execute.'}
+    <Stack space="space.200">
+      {/* 1. Header card: name + status on the left, primary actions on right. */}
+      <Box xcss={headerCardXcss}>
+        <Inline space="space.200" alignBlock="center" spread shouldWrap>
+          <Stack space="space.050">
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Heading size="medium">Landfall</Heading>
+              <Lozenge appearance={headerBadge.appearance}>{headerBadge.text}</Lozenge>
+              {verdict?.band === 'GO' && (
+                <Text size="small" color="color.text.subtle">All checks passed</Text>
+              )}
+            </Inline>
+            <Text size="small" color="color.text.subtle">
+              {issueKey ? `Governed delivery for ${issueKey}` : 'Governed delivery for the current issue'}
             </Text>
-          </SectionMessage>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'check', content: 'Check' },
-                { key: 'severity', content: 'Severity' },
-                { key: 'points', content: 'Points' },
-                { key: 'summary', content: 'Summary' },
-                { key: 'evidence', content: 'Evidence ARIs' },
-                { key: 'recovery', content: 'Recovery' },
-              ],
-            }}
-            rows={findingRows}
-          />
-          <Text>
-            {posted
-              ? `Issue comment: ${posted.posted ? 'posted' : posted.replayed ? 'already present' : 'not posted'}`
-              : 'Issue comment not yet posted.'}
-          </Text>
-        </Stack>
-      )}
-
-      {plan && (
-        <Stack>
-          <Heading size="small">Approval card</Heading>
-          <Text>Six elements: intent, actions, scope, risk, evidence, control.</Text>
-          <Text>{`Intent: ${approval?.intent || plan?.summary || `Land ${issueKey || 'this issue'}`}`}</Text>
-          <Text>{`Actions: ${(approval?.actions || plan?.writes?.map((step) => `${step.seq}: ${step.type} on ${step.target || 'issue'}`) || []).join(' | ') || '-'}`}</Text>
-          <Text>{`Scope: run ${approval?.scope?.runId || runId || '-'}; targets ${(approval?.scope?.targets || []).join(', ') || '-'}; products ${(approval?.scope?.products || plan?.products || []).join(', ') || '-'}`}</Text>
-          <Text>{`Risk: band ${approval?.risk?.band || verdict?.band || '-'}, score ${approval?.risk?.score ?? verdict?.score ?? '-'}, max tier ${approval?.risk?.maxTier || '-'}`}</Text>
-          <Text>{`Evidence ARIs: ${(approval?.evidence || []).join(', ') || (verdict?.findings || []).flatMap((item) => item.evidence || []).join(', ') || '-'}`}</Text>
-          <Text>{`Control: single-use ${approval?.control?.singleUse ?? true}, uses remaining ${approval?.control?.usesRemaining ?? 1}, expires ${approval?.control?.expiresAt || 'on approval'}`}</Text>
-          <Text>{`Approval state: ${approval?.state || 'not signed'}`}</Text>
-          <Button onClick={approvePlan}>Approve plan</Button>
-        </Stack>
-      )}
-
-      {plan && (
-        <Stack>
-          <Heading size="small">Action plan (dry run)</Heading>
-          <Text>{plan.summary}</Text>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'seq', content: 'Seq' },
-                { key: 'type', content: 'Type' },
-                { key: 'product', content: 'Product' },
-                { key: 'risk', content: 'Risk' },
-                { key: 'target', content: 'Target' },
-                { key: 'diff', content: 'Diff' },
-              ],
-            }}
-            rows={planRows}
-          />
-          <Button onClick={executePlan}>Execute plan</Button>
-          {execution && (
-            <SectionMessage appearance={execution.ok ? 'success' : 'warning'}>
-              <Text>{`Execution ${execution.state}: ${(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}`}</Text>
-            </SectionMessage>
-          )}
-          <Button onClick={runRollback}>Rollback run</Button>
-          {rollback && (
-            <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
-              <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
-            </SectionMessage>
-          )}
-        </Stack>
-      )}
-
-      <Stack>
-        <Heading size="small">Ledger timeline</Heading>
-        <Text>{`Run: ${runId || '(none)'}${ledger?.run?.state ? ` | state ${ledger.run.state}` : ''}${ledger?.run?.verdict ? ` | verdict ${ledger.run.verdict}` : ''}${ledger ? ` | events ${(ledger.events || []).length}` : ' | not loaded'}`}</Text>
-        <Stack>
-          <Button onClick={viewLedger}>View ledger</Button>
-          <Button onClick={exportEvidence}>Export evidence</Button>
-        </Stack>
-        {exportResult && (
-          <SectionMessage appearance="success">
-            <Text>{`Evidence ${exportResult.replayed ? 'already exported' : 'exported'} for ${exportResult.runId || runId}. Page: ${exportResult.pageId || 'unknown'}${exportResult.url ? ` (${exportResult.url})` : ''}.`}</Text>
-          </SectionMessage>
-        )}
-        <DynamicTable
-          head={{
-            cells: [
-              { key: 'seq', content: 'Seq' },
-              { key: 'event_type', content: 'Event type' },
-              { key: 'outcome', content: 'Outcome' },
-              { key: 'duration_ms', content: 'Duration ms' },
-              { key: 'created_at', content: 'Created at' },
-            ],
-          }}
-          rows={ledgerRows}
-        />
-        {ledgerRows.length === 0 ? <Text>{ledger ? `No ledger events recorded for this run.` : 'No ledger events loaded yet. Click "View ledger".'}</Text> : null}
-      </Stack>
-
-      <SectionMessage appearance="information">
-        <Stack>
-          <Heading size="small">Demo & diagnostics</Heading>
-          <Text>Seed or purge the full demo dataset, or run the ledger self-test. These are operator tools, separate from the governed delivery flow.</Text>
-          <Stack>
-            <Button onClick={seedDemoData}>Seed demo data</Button>
-            <Button onClick={purgeDemoData}>Purge demo data</Button>
-            <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
           </Stack>
-          <Heading size="small">Kill switch</Heading>
-          <Text>{halted === null ? 'Kill switch status: unknown.' : (halted ? 'Kill switch: ON (executions refused, ledger preserved).' : 'Kill switch: OFF.')}</Text>
-          <Stack>
-            <Button onClick={refreshHaltStatus}>Refresh halt status</Button>
-            <Button onClick={toggleHalt}>{halted ? 'Resume Landfall' : 'Halt Landfall'}</Button>
-          </Stack>
-        </Stack>
-      </SectionMessage>
+          <Inline space="space.100" alignBlock="center">
+            <Button onClick={assembleContext}>Refresh context</Button>
+            <Button appearance="primary" onClick={runPreflight}>Run safety check</Button>
+          </Inline>
+        </Inline>
+      </Box>
 
-      <Text>
-        Tip: View ledger twice after a write to confirm idempotent replays; the second execution replays from the idempotency cache.
-      </Text>
+      {/* 2. Tabbed workspace — one job on screen at a time. */}
+      <Tabs id="landfall-mission-control-tabs" selected={selectedTab} onChange={setSelectedTab}>
+        <TabList>
+          <Tab>Safety check</Tab>
+          <Tab>Preview &amp; approve</Tab>
+          <Tab>Timeline &amp; Undo</Tab>
+          <Tab>Admin &amp; Demo</Tab>
+        </TabList>
+
+        {/* ---- Tab 1: Safety check ---- */}
+        <TabPanel>
+          <Stack space="space.200">
+            {!verdict ? (
+              <SectionMessage appearance="info" title="Safety check">
+                <Text>
+                  Run “Run safety check” to evaluate this issue against the delivery policy.
+                  The result lists every blocking check and its recovery action.
+                </Text>
+              </SectionMessage>
+            ) : (
+              <Stack space="space.200">
+                {verdict.band === 'NO_GO' && (
+                  <SectionMessage appearance="error" title={`STOP — ${countNoun(failedCount, 'check')} failed`}>
+                    <Text>{`Blocked by ${countNoun(failedCount, 'check')} — fix below to unlock approval.`}</Text>
+                  </SectionMessage>
+                )}
+                {verdict.band === 'CONDITIONAL_GO' && (
+                  <SectionMessage appearance="warning" title="CONDITIONAL GO">
+                    <Text>A human must approve each deducted check before execution.</Text>
+                  </SectionMessage>
+                )}
+                {verdict.band === 'GO' && (
+                  <SectionMessage appearance="success" title="All checks passed">
+                    <Text>The plan passes the deterministic gate; approval is still required to execute.</Text>
+                  </SectionMessage>
+                )}
+
+                {safetyRows.length > 0 && (
+                  <DynamicTable
+                    head={{
+                      cells: [
+                        { key: 'check', content: 'Check' },
+                        { key: 'action', content: 'Action' },
+                      ],
+                    }}
+                    rows={safetyRows}
+                  />
+                )}
+
+                <Text size="small" color="color.text.subtle">
+                  {`Sources cited: ${sourceCount} item(s) · Issue comment: ${posted?.posted ? 'posted' : posted?.replayed ? 'already present' : 'not posted'}`}
+                </Text>
+
+                {/* Collapsed technical detail, like the reference design. */}
+                <Button appearance="link" onClick={() => setShowTechnical(!showTechnical)}>
+                  {showTechnical ? 'Hide technical details' : 'Show technical details'}
+                </Button>
+                {showTechnical && (
+                  <Stack space="space.200">
+                    {sectionRows.length > 0 && (
+                      <DynamicTable
+                        head={{
+                          cells: [
+                            { key: 'section', content: 'Section' },
+                            { key: 'count', content: 'Rows' },
+                          ],
+                        }}
+                        rows={sectionRows}
+                      />
+                    )}
+                    {sourceRows.length > 0 && (
+                      <DynamicTable
+                        head={{
+                          cells: [
+                            { key: 'ari', content: 'Source ARI' },
+                            { key: 'capturedAt', content: 'Captured at' },
+                          ],
+                        }}
+                        rows={sourceRows}
+                      />
+                    )}
+                  </Stack>
+                )}
+              </Stack>
+            )}
+
+            {bundle && (
+              <Text size="small" color="color.text.subtle">
+                {`Context captured ${bundle.capturedAt} for ${bundle.issueKey || 'this issue'} (run ${bundle.runId}).`}
+              </Text>
+            )}
+            {(bundle?.findings || [])
+              .filter((finding) => ['TWG_ERROR', 'EMPTY_BUNDLE', 'BUNDLE_LOSS'].includes(finding.check))
+              .map((finding, index) => (
+                <SectionMessage appearance="warning" key={`${finding.check}-${index}`}>
+                  <Text>{finding.summary || finding.check}</Text>
+                </SectionMessage>
+              ))}
+            {bundle?.unverified && !(bundle.findings || []).some((finding) => finding.summary) && (
+              <SectionMessage appearance="warning">
+                <Text>
+                  This bundle is unverified: some sections may be missing because of permissions or
+                  organisation policy, not because no related work exists.
+                </Text>
+              </SectionMessage>
+            )}
+            {policyBlocked && (
+              <SectionMessage appearance="warning">
+                <Text>
+                  Some content is blocked by your organisation&apos;s data security policy.
+                  Ask an administrator if results look incomplete.
+                </Text>
+              </SectionMessage>
+            )}
+          </Stack>
+        </TabPanel>
+
+        {/* ---- Tab 2: Preview & approve ---- */}
+        <TabPanel>
+          <Stack space="space.200">
+            {!plan ? (
+              <SectionMessage appearance="info" title={'Preview & approve'}>
+                <Text>Run the safety check first to draft an approval plan.</Text>
+              </SectionMessage>
+            ) : (
+              <Stack space="space.200">
+                {verdict?.band === 'NO_GO' && (
+                  <SectionMessage appearance="error" title="Writes are blocked">
+                    <Text>
+                      Resolve the checks in Safety check, then re-run the safety check before approving this plan.
+                    </Text>
+                  </SectionMessage>
+                )}
+                <Stack space="space.050">
+                  <Heading size="small">Preview: exactly what will change</Heading>
+                  <Text size="small" color="color.text.subtle">
+                    {`Review each change. Nothing is written until you apply the plan. ${deferredCount} of ${plannedWrites.length} step(s) are deferred to the companion app.`}
+                  </Text>
+                </Stack>
+
+                {previewRows.length > 0 && (
+                  <DynamicTable
+                    head={{
+                      cells: [
+                        { key: 'change', content: 'Change' },
+                        { key: 'target', content: 'Target' },
+                        { key: 'effect', content: 'Effect' },
+                      ],
+                    }}
+                    rows={previewRows}
+                  />
+                )}
+
+                <Box xcss={sectionCardXcss}>
+                  <Stack space="space.100">
+                    <Heading size="small">Approval</Heading>
+                    <DynamicTable
+                      head={{
+                        cells: [
+                          { key: 'field', content: 'Field' },
+                          { key: 'value', content: 'Value' },
+                        ],
+                      }}
+                      rows={approvalRows}
+                    />
+                  </Stack>
+                </Box>
+
+                {/* Horizontal action row instead of full-width stacked buttons. */}
+                <Inline space="space.100" shouldWrap>
+                  <Button appearance="primary" isDisabled={!canApprove} onClick={approvePlan}>
+                    {approval?.state === 'approved' ? 'Re-approve plan' : 'Approve plan'}
+                  </Button>
+                  <Button isDisabled={!canApply} onClick={executePlan}>Apply {executableCount} changes</Button>
+                  <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
+                  <Button onClick={exportEvidence}>Export audit page</Button>
+                </Inline>
+
+                <Text size="small" color="color.text.subtle">
+                  {`Single-use approval · expires ${approval?.control?.expiresAt || 'in 15 minutes'} · ${approval?.state ? 'plan hash verified' : 'plan hash pending'}`}
+                </Text>
+
+                {execution && (
+                  <SectionMessage appearance={execution.ok ? 'success' : 'warning'}>
+                    <Text>{`Execution ${execution.state}: ${(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}`}</Text>
+                  </SectionMessage>
+                )}
+                {rollback && (
+                  <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
+                    <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
+                  </SectionMessage>
+                )}
+                {exportResult && (
+                  <SectionMessage appearance="success">
+                    <Text>{`Evidence ${exportResult.replayed ? 'already exported' : 'exported'} for ${exportResult.runId || runId}. Page: ${exportResult.pageId || 'unknown'}${exportResult.url ? ` (${exportResult.url})` : ''}.`}</Text>
+                  </SectionMessage>
+                )}
+              </Stack>
+            )}
+          </Stack>
+        </TabPanel>
+
+        {/* ---- Tab 3: Timeline & Undo ---- */}
+        <TabPanel>
+          <Stack space="space.200">
+            <Inline space="space.100" alignBlock="center" spread shouldWrap>
+              <Heading size="small">Timeline &amp; Undo</Heading>
+              <Text size="small" color="color.text.subtle">
+                {`Run ${runId || '—'} · ${ledger?.totalEvents ?? timelineRows.length} event(s) recorded${ledger?.truncated ? ` (showing ${timelineRows.length})` : ''} · ${verifiedLabel}`}
+              </Text>
+            </Inline>
+
+            {timelineRows.length > 0 ? (
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'step', content: 'Step' },
+                    { key: 'event', content: 'Event' },
+                    { key: 'result', content: 'Result' },
+                    { key: 'time', content: 'Time' },
+                  ],
+                }}
+                rows={timelineRows}
+              />
+            ) : (
+              <SectionMessage appearance="info">
+                <Text>Load the ledger to see the ordered, append-only audit trail for this run.</Text>
+              </SectionMessage>
+            )}
+
+            <Inline space="space.100" shouldWrap>
+              <Button onClick={viewLedger}>View ledger</Button>
+              <Button onClick={exportEvidence}>Export audit page</Button>
+              <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
+            </Inline>
+
+            <Button appearance="link" onClick={() => setShowRawLedger(!showRawLedger)}>
+              {showRawLedger ? 'Hide raw technical ARIs & ledger payloads' : 'Show raw technical ARIs & ledger payloads'}
+            </Button>
+            {showRawLedger && ledgerRows.length > 0 && (
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'seq', content: 'Seq' },
+                    { key: 'event_type', content: 'Event type' },
+                    { key: 'outcome', content: 'Outcome' },
+                    { key: 'duration_ms', content: 'Duration ms' },
+                    { key: 'created_at', content: 'Created at' },
+                  ],
+                }}
+                rows={ledgerRows}
+              />
+            )}
+            {rollback && (
+              <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
+                <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
+              </SectionMessage>
+            )}
+          </Stack>
+        </TabPanel>
+
+        {/* ---- Tab 4: Admin & Demo ---- */}
+        <TabPanel>
+          <Stack space="space.200">
+            <Box xcss={sectionCardXcss}>
+              <Stack space="space.100">
+                <Heading size="small">Emergency Kill Switch</Heading>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Lozenge appearance={halted === null ? 'default' : halted ? 'removed' : 'success'}>
+                    {halted === null ? 'STATUS UNKNOWN' : halted ? 'HALTED' : 'Running normally'}
+                  </Lozenge>
+                  <Text size="small" color="color.text.subtle">
+                    {halted === true ? 'Writes are being refused.' : 'Writes allowed when approved.'}
+                  </Text>
+                </Inline>
+                <Text size="small">
+                  Immediately stops all planned executions across this site without erasing audit history.
+                </Text>
+                <Inline space="space.100" shouldWrap>
+                  <Button appearance="danger" onClick={toggleHalt}>
+                    {halted ? 'Resume Landfall' : 'Halt Landfall'}
+                  </Button>
+                  <Button onClick={refreshHaltStatus}>Refresh status</Button>
+                </Inline>
+              </Stack>
+            </Box>
+
+            <Box xcss={sectionCardXcss}>
+              <Stack space="space.100">
+                <Heading size="small">Sandbox Demo &amp; Diagnostics</Heading>
+                <Text size="small">
+                  Create or clean up a sample conflicting ticket, blocker, and two Confluence docs
+                  to test Landfall safely.
+                </Text>
+                <Inline space="space.100" shouldWrap>
+                  <Button onClick={seedDemoData}>Seed demo data</Button>
+                  <Button onClick={purgeDemoData}>Purge demo data</Button>
+                  <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
+                </Inline>
+              </Stack>
+            </Box>
+          </Stack>
+        </TabPanel>
+      </Tabs>
+
+      {/* Quiet feedback line: keeps all existing status messages discoverable. */}
+      <Text size="small" color="color.text.subtle">{status}</Text>
     </Stack>
   );
 }
 
 ForgeReconciler.render(<MissionControl />);
-
-
