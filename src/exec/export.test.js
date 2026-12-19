@@ -2,7 +2,17 @@
 // and unit-testable without any Forge runtime.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportIdemKey, buildEvidenceBody } from './export.js';
+import {
+  exportIdemKey,
+  buildEvidenceBody,
+  buildExportIdemRecord,
+  toExportResult,
+} from './export.js';
+import {
+  GENESIS_HASH,
+  computeEventHash,
+  verifyLedgerChain,
+} from '../resolvers/ledger-chain.js';
 
 const run = {
   run_id: 'lfl-run-1',
@@ -113,6 +123,79 @@ test('buildEvidenceBody maps every event class to CC7.2 or CC8.1 with timestamps
   assert.ok(/COMPENSATION — CC8\.1 \(gated change, independent approval\)/.test(body));
   // Timestamps are present per mapped event.
   assert.ok(body.includes('seq 2 @ 2026-01-01T00:00:03.000Z'));
+});
+
+test('pageUrl is returned on both a fresh export and an idempotent replay', () => {
+  const pageUrl = 'https://example.atlassian.net/wiki/spaces/DEMO/pages/123';
+  const rootHash = 'a'.repeat(64);
+
+  // Fresh export: createPage resolved _links.base + _links.webui.
+  const fresh = toExportResult({
+    replayed: false,
+    pageId: '123',
+    pageUrl,
+    idemKey: 'lf:idem:export:lfl-run-1',
+    verified: true,
+    rootHash,
+    eventCount: 5,
+  });
+  assert.equal(fresh.pageUrl, pageUrl);
+  assert.equal(fresh.url, pageUrl);
+
+  // Replay: the KVS idempotency record persisted the URL, so the result is
+  // rebuilt from that record alone (no Confluence call).
+  const record = buildExportIdemRecord({
+    page: { id: '123', url: pageUrl },
+    runId: 'lfl-run-1',
+    at: '2026-01-01T00:00:06.000Z',
+    integrity: { verified: true, rootHash },
+  });
+  assert.equal(record.pageUrl, pageUrl);
+  const replay = toExportResult({ ...JSON.parse(JSON.stringify(record)), replayed: true });
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.pageUrl, pageUrl);
+  assert.equal(replay.url, pageUrl);
+  assert.equal(replay.rootHash, rootHash);
+
+  // A legacy record with only the url alias still resolves to pageUrl.
+  assert.equal(toExportResult({ url: pageUrl, replayed: true }).pageUrl, pageUrl);
+  // Without any stored link the result stays null rather than a broken href.
+  assert.equal(toExportResult({ pageId: '123' }).pageUrl, null);
+});
+
+test('buildEvidenceBody stamps the Cryptographic Integrity block with the root hash', () => {
+  const integrity = verifyLedgerChain(events);
+  const stampedAt = '2026-01-01T00:00:06.000Z';
+  const body = buildEvidenceBody({ run, events, integrity, stampedAt });
+  assert.ok(body.includes('<h2>Cryptographic Integrity</h2>'));
+  assert.ok(body.includes('<li>Status: Verified</li>'));
+  assert.ok(body.includes(`<li>Events: ${events.length} (chained 0, legacy ${events.length})</li>`));
+  assert.ok(body.includes(`<li>Stamped at: ${stampedAt}</li>`));
+  // The full 64-character root hash is on the page, not a truncation.
+  assert.ok(integrity.rootHash.length === 64);
+  assert.ok(body.includes(`<li>Root hash: ${integrity.rootHash}</li>`));
+});
+
+test('buildEvidenceBody marks a broken chain as Broken with the first bad event', () => {
+  // Chain the rows exactly like appendLedgerEvent({ chainHashes: true }),
+  // then tamper with one payload to force a stored-hash mismatch.
+  let prevHash = GENESIS_HASH;
+  const chained = events.map((event) => {
+    const eventHash = computeEventHash(prevHash, event);
+    const stamped = { ...event, payload: { ...event.payload, prevHash, eventHash } };
+    prevHash = eventHash;
+    return stamped;
+  });
+  const broken = chained.map((event, index) => (
+    index === 2 ? { ...event, payload: { ...event.payload, diff: { section: 'tampered' } } } : event
+  ));
+  const integrity = verifyLedgerChain(broken);
+  assert.equal(integrity.verified, false);
+  assert.equal(integrity.firstBrokenEventId, 'e2');
+  const body = buildEvidenceBody({ run, events: broken, integrity, stampedAt: '2026-01-01T00:00:06.000Z' });
+  assert.ok(body.includes('<li>Status: Broken</li>'));
+  assert.ok(body.includes(`<li>First broken event: ${integrity.firstBrokenEventId} (index ${integrity.firstBrokenIndex})</li>`));
+  assert.ok(body.includes('<li>Root hash: n/a (chain did not verify)</li>'));
 });
 
 test('buildEvidenceBody tolerates missing run and events', () => {

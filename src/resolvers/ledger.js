@@ -2,6 +2,16 @@
 import sql from '@forge/sql';
 import kvs from '@forge/kvs';
 import { runMigration } from './ledger-schema.js';
+import {
+  computeEventHash,
+  parsePayloadObject,
+  verifyLedgerChain,
+} from './ledger-chain.js';
+
+// Re-export the pure hash-chain helpers so callers (and the dispatcher) can
+// import everything ledger-related from one module. They live in a separate
+// file only so unit tests never need to load the Forge SQL client.
+export { computeEventHash, verifyLedgerChain } from './ledger-chain.js';
 
 const CACHE_PREFIX = 'lf:idem:';
 
@@ -90,6 +100,42 @@ async function withSchemaFallback(fn) {
   }
 }
 
+/**
+ * Find the head of a run's hash chain so a new event can link to it.
+ *
+ * Rather than cache a head in KVS (which could drift from the SQL rows), we
+ * replay the chain from the table and take the verified root hash. That also
+ * handles the mixed case where older rows are legacy (unstamped): the replay
+ * chains them deterministically and gives us the exact hash a new stamped row
+ * must reference. If the existing chain is broken we fail closed instead of
+ * silently extending it.
+ */
+async function chainHeadForRun(runId) {
+  const result = await withSchemaFallback(() =>
+    sql
+      .prepare(
+        `SELECT event_id, run_id, seq, event_type, payload, duration_ms,
+                outcome, created_at
+           FROM lf_ledger_events
+          WHERE run_id = ?
+          ORDER BY seq ASC, event_id ASC`
+      )
+      .bindParams(runId)
+      .execute()
+  );
+  const rows = (result?.rows || []).map((event) => ({
+    ...event,
+    payload: parsePayloadObject(event.payload),
+  }));
+  const verification = verifyLedgerChain(rows);
+  if (!verification.verified) {
+    throw new Error(
+      `Cannot extend a broken ledger chain for run ${runId}: ${verification.reason}`
+    );
+  }
+  return verification.rootHash;
+}
+
 export async function startRun({ runId, issueAri, state = 'ASSIGNED' } = {}) {
   assertRunId(runId);
   if (typeof issueAri !== 'string' || issueAri.length === 0) {
@@ -117,6 +163,11 @@ export async function appendLedgerEvent({
   durationMs = null,
   outcome = null,
   targetAri = '',
+  // Opt-in: stamp prevHash/eventHash inside the existing JSON payload column.
+  // No DDL is involved. Callers that leave this off continue to write exactly
+  // the payload they did before; verifyLedgerChain() chains those legacy rows
+  // deterministically so old runs still produce a reproducible root hash.
+  chainHashes = false,
 } = {}) {
   assertRunId(runId);
   if (!Number.isInteger(seq) || seq < 0) {
@@ -126,10 +177,34 @@ export async function appendLedgerEvent({
     throw new Error('eventType is required');
   }
 
-  const payloadJson = typeof payload === 'string' ? payload : JSON.stringify(payload);
   const key = idemKey(runId, eventType, seq, targetAri);
 
   return withIdempotency(key, async () => {
+    // Everything below happens inside the idempotency gate: a replay returns
+    // the cached result and never re-reads the chain or re-inserts a row.
+    let payloadJson;
+    let stamp = {};
+    if (chainHashes) {
+      const prevHash = await chainHeadForRun(runId);
+      const basePayload = parsePayloadObject(payload);
+      // Build the hash from the business fields only. `created_at` and
+      // `event_id` are assigned by the INSERT, so they cannot be part of a
+      // hash computed before insertion (see ledger-chain.js).
+      const candidate = {
+        run_id: runId,
+        seq,
+        event_type: eventType,
+        payload: basePayload,
+        duration_ms: durationMs,
+        outcome,
+      };
+      const eventHash = computeEventHash(prevHash, candidate);
+      payloadJson = JSON.stringify({ ...basePayload, prevHash, eventHash });
+      stamp = { prevHash, eventHash };
+    } else {
+      payloadJson = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    }
+
     await withSchemaFallback(() =>
       sql
         .prepare(
@@ -141,7 +216,7 @@ export async function appendLedgerEvent({
         .execute()
     );
 
-    return { runId, seq, eventType };
+    return { runId, seq, eventType, ...stamp };
   });
 }
 
@@ -311,12 +386,16 @@ export async function seedSyntheticRun({
   const started = await startRun({ runId, issueAri });
 
   const events = [];
+  // The self-test is the one built-in path that opts in to hash stamping, so
+  // operators can see a fully chained run (and verify it from the UI) without
+  // changing any production execution path.
   events.push(await appendLedgerEvent({
     runId,
     seq: 1,
     eventType: 'STATE',
     payload: { from: null, to: 'ASSIGNED' },
     targetAri: issueAri,
+    chainHashes: true,
   }));
   events.push(await appendLedgerEvent({
     runId,
@@ -324,6 +403,7 @@ export async function seedSyntheticRun({
     eventType: 'VERDICT',
     payload: { band: 'NO_GO', score: 0, synthetic: true },
     targetAri: issueAri,
+    chainHashes: true,
   }));
   events.push(await appendLedgerEvent({
     runId,
@@ -332,6 +412,7 @@ export async function seedSyntheticRun({
     payload: { step: 'synthetic', diff: null },
     outcome: 'OK',
     targetAri: issueAri,
+    chainHashes: true,
   }));
 
   return {

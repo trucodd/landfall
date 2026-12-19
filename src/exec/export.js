@@ -17,7 +17,11 @@
 // one. A successful export also appends exactly one EXPORT_OK ledger event.
 
 import kvs from '@forge/kvs';
-import { getLedger, appendLedgerEvent } from '../resolvers/ledger.js';
+import {
+  getLedger,
+  appendLedgerEvent,
+  verifyLedgerChain,
+} from '../resolvers/ledger.js';
 import { createPage, resolveSpaceIds } from '../demo/seed.js';
 
 // ---------------------------------------------------------------------------
@@ -28,6 +32,60 @@ import { createPage, resolveSpaceIds } from '../demo/seed.js';
 // the first successful create; a later call with the same runId replays it.
 export function exportIdemKey(runId) {
   return `lf:idem:export:${runId}`;
+}
+
+/**
+ * Normalise the result returned to callers (and the issue panel UI) so a
+ * fresh export and an idempotent replay expose exactly the same fields.
+ *
+ * `pageUrl` is the clickable Confluence URL built from the v2 response's
+ * `_links.base` + `_links.webui` (see demo/pages.js). Records written before
+ * the URL was persisted may only carry the older `url` alias - or neither,
+ * when Confluence could not resolve an absolute URL - so both aliases are
+ * resolved here and a missing link stays null instead of a broken href.
+ */
+export function toExportResult({
+  replayed = false,
+  pageId = null,
+  pageUrl = null,
+  url = null,
+  runId = null,
+  at = null,
+  idemKey = null,
+  verified = null,
+  rootHash = null,
+  eventCount = null,
+} = {}) {
+  const link = pageUrl || url || null;
+  return {
+    ok: true,
+    replayed: Boolean(replayed),
+    pageId: pageId ?? null,
+    pageUrl: link,
+    url: link,
+    runId: runId ?? null,
+    at: at ?? null,
+    idemKey: idemKey ?? null,
+    verified: verified ?? null,
+    rootHash: rootHash ?? null,
+    eventCount: eventCount ?? null,
+  };
+}
+
+/**
+ * The KVS idempotency record for a successful export. One pure builder keeps
+ * the record shape in a single place: the page URL is persisted next to the
+ * page id so an idempotent replay can still render a clickable link.
+ */
+export function buildExportIdemRecord({ page, runId, at, integrity } = {}) {
+  return {
+    pageId: page?.id ?? null,
+    pageUrl: page?.url || null,
+    runId: runId ?? null,
+    at: at ?? null,
+    verified: integrity?.verified ?? null,
+    rootHash: integrity?.rootHash || null,
+  };
 }
 
 // Confluence storage format is XML-ish; escape dynamic values so a run id
@@ -163,8 +221,39 @@ function mappingLines(events) {
   });
 }
 
+// The "Cryptographic Integrity" stamp: a compact block that lets an auditor
+// see, on the evidence page itself, whether the SHA-256 hash chain verified
+// and what its root hash was. `integrity` is the result of verifyLedgerChain;
+// `stampedAt` is passed in (never read from the clock here) so the builder
+// stays pure and testable.
+function integrityLines(integrity, stampedAt) {
+  const at = display(stampedAt);
+  if (!integrity) {
+    return [
+      '<li>Status: Not checked</li>',
+      `<li>Stamped at: ${escapeHtml(at)}</li>`,
+    ];
+  }
+  if (integrity.verified) {
+    return [
+      '<li>Status: Verified</li>',
+      `<li>Events: ${display(integrity.eventCount)} (chained ${display(integrity.chainedCount)}, legacy ${display(integrity.legacyCount)})</li>`,
+      `<li>Stamped at: ${escapeHtml(at)}</li>`,
+      `<li>Root hash: ${escapeHtml(display(integrity.rootHash))}</li>`,
+    ];
+  }
+  return [
+    '<li>Status: Broken</li>',
+    `<li>First broken event: ${escapeHtml(display(integrity.firstBrokenEventId))} (index ${display(integrity.firstBrokenIndex)})</li>`,
+    `<li>Reason: ${escapeHtml(display(integrity.reason))}</li>`,
+    `<li>Events checked: ${display(integrity.eventCount)}</li>`,
+    `<li>Stamped at: ${escapeHtml(at)}</li>`,
+    '<li>Root hash: n/a (chain did not verify)</li>',
+  ];
+}
+
 // Build the storage-format Confluence body. Pure: no I/O, no clock.
-export function buildEvidenceBody({ run, events } = {}) {
+export function buildEvidenceBody({ run, events, integrity = null, stampedAt = null } = {}) {
   const runRow = run || null;
   const eventList = Array.isArray(events) ? events : [];
   // The heading carries the run id; it can come from the run row or, if the
@@ -178,6 +267,10 @@ export function buildEvidenceBody({ run, events } = {}) {
   const blocks = [];
   // Heading: [Landfall Evidence] Run <runId>
   blocks.push(`<h1>[Landfall Evidence] Run ${escapeHtml(runId)}</h1>`);
+
+  // Cryptographic Integrity stamp: status, event count, timestamp, root hash.
+  blocks.push('<h2>Cryptographic Integrity</h2>');
+  blocks.push(`<ul>${integrityLines(integrity, stampedAt).join('')}</ul>`);
 
   // Run summary (state, verdict, score, approved_by)
   blocks.push('<h2>Run summary</h2>');
@@ -242,10 +335,11 @@ export async function exportLedger({ runId } = {}) {
   }
   const idemKey = exportIdemKey(runId);
 
-  // Idempotency: a replay returns the stored page without touching the
-  // ledger or Confluence again.
+  // Idempotency: a replay returns the stored page - including its persisted
+  // clickable URL and root hash - without touching the ledger or Confluence
+  // again. toExportResult() keeps the replay shape identical to a fresh export.
   const cached = await loadCachedIdem(idemKey);
-  if (cached) return { ok: true, replayed: true, ...cached };
+  if (cached) return toExportResult({ ...cached, replayed: true });
 
   // Read the run and its events; fail clearly when the run is unknown.
   const ledger = await getLedger({ runId });
@@ -254,7 +348,13 @@ export async function exportLedger({ runId } = {}) {
   }
   const { run, events } = ledger;
 
-  const body = buildEvidenceBody({ run, events });
+  // Verify the hash chain over the rows being exported and stamp the result
+  // (including the full root hash) onto the evidence page. A broken chain
+  // does not block the export: the page is itself the evidence that the
+  // ledger failed verification, which an auditor needs to see.
+  const integrity = verifyLedgerChain(events);
+  const stampedAt = new Date().toISOString();
+  const body = buildEvidenceBody({ run, events, integrity, stampedAt });
   const title = `[Landfall Evidence] Run ${runId}`;
 
   // Reuse the demo seed's multi-space fallback: resolveSpaceIds finds the
@@ -276,8 +376,10 @@ export async function exportLedger({ runId } = {}) {
   }
 
   // Store the idempotency key only after a successful create, so a crash
-  // before this point can retry the export without duplicating a page.
-  const idemRecord = { pageId: page.id, runId, at: new Date().toISOString() };
+  // before this point can retry the export without duplicating a page. The
+  // page URL and root hash are cached too, so a replayed export can render
+  // the same clickable link and integrity stamp as the original.
+  const idemRecord = buildExportIdemRecord({ page, runId, at: stampedAt, integrity });
   await kvs.set(idemKey, JSON.stringify(idemRecord));
 
   // The export itself is ledgered exactly once per run.
@@ -291,5 +393,17 @@ export async function exportLedger({ runId } = {}) {
   console.log('EXPORT_OK');
 
   // page.url may be null when no absolute URL is resolvable; that is fine.
-  return { ok: true, replayed: false, pageId: page.id, url: page.url || null, idemKey };
+  // The integrity fields let the UI confirm the root hash that was stamped;
+  // toExportResult() exposes the URL under both pageUrl and url.
+  return toExportResult({
+    replayed: false,
+    pageId: page.id,
+    pageUrl: page.url,
+    runId,
+    at: stampedAt,
+    idemKey,
+    verified: integrity.verified,
+    rootHash: integrity.rootHash || null,
+    eventCount: integrity.eventCount,
+  });
 }

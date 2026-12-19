@@ -10,7 +10,12 @@
 // consent-bearing actions [S70].
 
 import kvs from '@forge/kvs';
-import { getLedger, seedSyntheticRun, getTrustSummary } from './resolvers/ledger.js';
+import {
+  getLedger,
+  seedSyntheticRun,
+  getTrustSummary,
+  verifyLedgerChain,
+} from './resolvers/ledger.js';
 import { assembleBundle } from './context/bundle.js';
 import { evaluate } from './preflight/engine.js';
 import { loadPreflightFacts } from './preflight/facts.js';
@@ -392,6 +397,46 @@ export async function dispatch(payload = {}, context = {}) {
       }
       const result = await exportLedger({ runId });
       return { ok: result.ok, action: 'export-ledger', ...result };
+    }
+    // Read-only SHA-256 hash-chain integrity check for the active run's SQL
+    // ledger. Pure replay: no writes, no schema change. The UI calls this
+    // through the bridge to render the "Verify integrity" SectionMessage and
+    // the compact per-event Hash column.
+    case 'verify-ledger-integrity': {
+      const resolved = await resolveLatestRunId(input, payload, context);
+      if (!resolved.runId) {
+        return {
+          ok: false,
+          action: 'verify-ledger-integrity',
+          runId: null,
+          verified: false,
+          eventCount: 0,
+          chainedCount: 0,
+          legacyCount: 0,
+          rootHash: null,
+          firstBrokenEventId: null,
+          firstBrokenIndex: null,
+          reason: 'No runId provided and no latest run found for this account.',
+          hashesByEventId: {},
+        };
+      }
+      const ledger = await getLedger({ runId: resolved.runId });
+      const rows = Array.isArray(ledger.events) ? ledger.events : [];
+      const result = verifyLedgerChain(rows);
+      return {
+        ok: true,
+        action: 'verify-ledger-integrity',
+        runId: resolved.runId,
+        verified: result.verified,
+        eventCount: result.eventCount,
+        chainedCount: result.chainedCount,
+        legacyCount: result.legacyCount,
+        rootHash: result.rootHash || null,
+        firstBrokenEventId: result.firstBrokenEventId ?? null,
+        firstBrokenIndex: result.firstBrokenIndex ?? null,
+        reason: result.reason || null,
+        hashesByEventId: result.hashesByEventId || {},
+      };
     }
     // Read-only blast-radius trust summary (dev/judge hook).
     case 'get-trust-status': {

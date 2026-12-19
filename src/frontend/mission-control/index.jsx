@@ -27,6 +27,7 @@ import ForgeReconciler, {
   DynamicTable,
   Heading,
   Inline,
+  Link,
   Lozenge,
   SectionMessage,
   Stack,
@@ -235,6 +236,10 @@ export function MissionControl() {
   const [ledger, setLedger] = useState(null);
   const [exportResult, setExportResult] = useState(null);
   const [halted, setHalted] = useState(null);
+  // Result of the read-only SHA-256 hash-chain verification. Null until the
+  // user presses "Verify integrity"; when set it also unlocks the Hash column
+  // on the existing ledger table.
+  const [integrity, setIntegrity] = useState(null);
 
   // --- New, view-only state for the flagship layout. -----------------------
   // Which tab is visible. Controlled so an action can reveal its own result.
@@ -444,6 +449,38 @@ export function MissionControl() {
       console.error('Landfall evidence export failed:', error);
       const message = error?.message || String(error);
       setStatus(`Export error for ${runId}: ${message}`);
+    }
+  };
+
+  // Read-only hash-chain verification. The dispatcher replays the run's SQL
+  // ledger rows and returns the root hash plus a per-event truncated hash map;
+  // nothing is written and no schema is touched.
+  const verifyIntegrity = async () => {
+    if (!runId) {
+      setStatus('No run id yet; run pre-flight first.');
+      return;
+    }
+    setStatus(`Verifying ledger integrity for ${runId}...`);
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'verify-ledger-integrity',
+        input: { runId },
+      });
+      setIntegrity(result);
+      setStatus(result?.verified
+        ? `Ledger integrity verified for ${runId} (root ${String(result?.rootHash || '').slice(0, 12)}…).`
+        : `Ledger integrity check failed for ${runId}.`);
+    } catch (error) {
+      // Surface a failed invoke as a broken result so the error banner still
+      // renders instead of leaving the previous (possibly green) state up.
+      setIntegrity({
+        verified: false,
+        firstBrokenEventId: 'unknown',
+        reason: error?.message || String(error),
+        eventCount: 0,
+        hashesByEventId: {},
+      });
+      setStatus(`Integrity error for ${runId}: ${error?.message || String(error)}`);
     }
   };
 
@@ -664,6 +701,29 @@ export function MissionControl() {
   // Blast radius summary for the current bundle (Safety check tab).
   const blastRadius = bundle ? blastRadiusInfo(bundle) : null;
 
+  // Export result message, shared by the Preview and Timeline tabs so the
+  // clickable Confluence link is visible wherever the export button lives.
+  // pageUrl is present on both a fresh export and an idempotent replay (the
+  // backend persists it in the idempotency record); rootHash is only present
+  // when the backend returned it.
+  const exportStatusMessage = exportResult ? (
+    <SectionMessage appearance={exportResult.ok === false ? 'error' : 'success'}>
+      <Text>
+        {`Evidence ${exportResult.replayed ? 'already exported' : 'exported'} for ${exportResult.runId || runId}. Page: ${exportResult.pageId || 'unknown'}.`}
+      </Text>
+      {exportResult.pageUrl && (
+        <Text>
+          <Link href={exportResult.pageUrl} openNewTab>Open audit page in Confluence</Link>
+        </Text>
+      )}
+      {exportResult.rootHash && (
+        <Text size="small" color="color.text.subtle">
+          {`Root hash: ${String(exportResult.rootHash).slice(0, 12)}…`}
+        </Text>
+      )}
+    </SectionMessage>
+  ) : null;
+
   // ---- table builders (pure render helpers) ----
 
   // Safety check: a compact two-column table — Check and Action — as in the
@@ -743,17 +803,42 @@ export function MissionControl() {
     ]),
   ];
 
-  // Timeline: Step / Event / Result / Time from the append-only ledger.
-  const timelineRows = (ledger?.events || []).map((event, index) =>
-    row(String(event.event_id || index), [
+  // Hash column support. The compact hash for an event comes from the
+  // verification map (keyed by event id) when it is loaded; otherwise a row
+  // that was written with hash stamping still carries it in its payload.
+  const hashForEvent = (event, index) => {
+    // Same fallback the backend uses (event_id, else the row index), so the
+    // lookup still matches for synthetic rows without a database event id.
+    const id = String(event?.event_id ?? index);
+    const verifiedHash = integrity?.hashesByEventId?.[id];
+    if (verifiedHash) return String(verifiedHash);
+    const stored = event?.payload && typeof event.payload === 'object' ? event.payload.eventHash : null;
+    return stored ? String(stored).slice(0, 8) : null;
+  };
+  // Show the Hash column only when there is something to show: either a
+  // verification result is loaded, or the rows themselves carry hashes.
+  const showHashColumn = Boolean(integrity?.hashesByEventId)
+    || (ledger?.events || []).some((event) => event?.payload?.eventHash);
+
+  // Timeline: Step / Event / Result / Time / Hash from the append-only ledger.
+  // The Hash column is the only addition; the existing columns keep their
+  // order and meaning.
+  const timelineRows = (ledger?.events || []).map((event, index) => {
+    const hash = hashForEvent(event, index);
+    const cells = [
       cell('step', String(event.seq ?? '-')),
       cell('event', event.event_type || '-'),
       cell('result', (
         <Lozenge appearance={outcomeAppearance(event.outcome)}>{event.outcome || '-'}</Lozenge>
       )),
       cell('time', event.created_at || '-'),
-    ])
-  );
+    ];
+    if (showHashColumn) {
+      // Truncated digest with a trailing ellipsis, like the reference design.
+      cells.push(cell('hash', hash ? `${hash.slice(0, 6)}…` : '-'));
+    }
+    return row(String(event.event_id || index), cells);
+  });
 
   // Raw technical view (behind the disclosure link).
   const ledgerRows = (ledger?.events || []).map((event, index) =>
@@ -1005,11 +1090,7 @@ export function MissionControl() {
                     <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
                   </SectionMessage>
                 )}
-                {exportResult && (
-                  <SectionMessage appearance="success">
-                    <Text>{`Evidence ${exportResult.replayed ? 'already exported' : 'exported'} for ${exportResult.runId || runId}. Page: ${exportResult.pageId || 'unknown'}${exportResult.url ? ` (${exportResult.url})` : ''}.`}</Text>
-                  </SectionMessage>
-                )}
+                {exportStatusMessage}
               </Stack>
             )}
           </Stack>
@@ -1025,6 +1106,43 @@ export function MissionControl() {
               </Text>
             </Inline>
 
+            <Inline space="space.100" shouldWrap>
+              <Button onClick={viewLedger}>View ledger</Button>
+              <Button onClick={verifyIntegrity}>Verify integrity</Button>
+              <Button onClick={exportEvidence}>Export audit page</Button>
+              <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
+            </Inline>
+
+            {/* Hash-chain result, directly below the button bar. Success shows
+                the event count and the start of the root hash; a broken chain
+                names the first offending event and why it failed. */}
+            {integrity && (
+              integrity.verified ? (
+                <SectionMessage
+                  appearance="success"
+                  title={`Integrity verified (${integrity.eventCount}/${integrity.eventCount} events) · root: ${String(integrity.rootHash || '').slice(0, 12)}…`}
+                >
+                  <Text size="small">
+                    SHA-256 hash-chained append-only ledger · Stamped on Confluence audit export
+                  </Text>
+                </SectionMessage>
+              ) : (
+                <SectionMessage
+                  appearance="error"
+                  title={`Integrity check failed at event ${integrity.firstBrokenEventId}: ${integrity.reason}`}
+                >
+                  <Text size="small">
+                    The ledger rows no longer match their stored hashes. Treat this run as untrusted
+                    until the mismatch is investigated.
+                  </Text>
+                </SectionMessage>
+              )
+            )}
+
+            {/* Same export status (with its Confluence link) as the Preview
+                tab, shown here because this tab also has the export button. */}
+            {exportStatusMessage}
+
             {timelineRows.length > 0 ? (
               <DynamicTable
                 head={{
@@ -1033,6 +1151,7 @@ export function MissionControl() {
                     { key: 'event', content: 'Event' },
                     { key: 'result', content: 'Result' },
                     { key: 'time', content: 'Time' },
+                    ...(showHashColumn ? [{ key: 'hash', content: 'Hash' }] : []),
                   ],
                 }}
                 rows={timelineRows}
@@ -1042,12 +1161,6 @@ export function MissionControl() {
                 <Text>Load the ledger to see the ordered, append-only audit trail for this run.</Text>
               </SectionMessage>
             )}
-
-            <Inline space="space.100" shouldWrap>
-              <Button onClick={viewLedger}>View ledger</Button>
-              <Button onClick={exportEvidence}>Export audit page</Button>
-              <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
-            </Inline>
 
             <Button appearance="link" onClick={() => setShowRawLedger(!showRawLedger)}>
               {showRawLedger ? 'Hide raw technical ARIs & ledger payloads' : 'Show raw technical ARIs & ledger payloads'}
