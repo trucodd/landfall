@@ -251,6 +251,9 @@ export function MissionControl() {
   const [integrity, setIntegrity] = useState(null);
   // Side-by-side apply/undo pairs for the current run (get-undo-lineage).
   const [undoLineage, setUndoLineage] = useState(null);
+  // True while a Verify integrity call is in flight; keeps the banner from
+  // flashing "new events" between the result arriving and the ledger refresh.
+  const [verifying, setVerifying] = useState(false);
   // Opt-in approval controls. OFF is the safe default: REQUESTER_ONLY stays
   // in force so a solo tester can approve their own plan.
   const [approvalControls, setApprovalControls] = useState({
@@ -530,6 +533,7 @@ export function MissionControl() {
       return;
     }
     setStatus(`Verifying ledger integrity for ${runId}...`);
+    setVerifying(true);
     try {
       const result = await invoke('landfall-dispatch', {
         actionKey: 'verify-ledger-integrity',
@@ -539,6 +543,14 @@ export function MissionControl() {
       setStatus(result?.verified
         ? `Ledger integrity verified for ${runId} (root ${String(result?.rootHash || '').slice(0, 12)}…).`
         : `Ledger integrity check failed for ${runId}.`);
+      // Refresh the timeline view so it matches the rows just verified; this
+      // also clears the "new events recorded" banner right after re-verify.
+      try {
+        const fresh = await invoke('landfall-dispatch', { actionKey: 'get-ledger', input: { runId } });
+        setLedger(fresh);
+      } catch (error) {
+        // Non-fatal: the verification result above is authoritative.
+      }
     } catch (error) {
       // Surface a failed invoke as a broken result so the error banner still
       // renders instead of leaving the previous (possibly green) state up.
@@ -550,6 +562,8 @@ export function MissionControl() {
         hashesByEventId: {},
       });
       setStatus(`Integrity error for ${runId}: ${error?.message || String(error)}`);
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -938,6 +952,21 @@ export function MissionControl() {
   const showHashColumn = Boolean(integrity?.hashesByEventId)
     || (ledger?.events || []).some((event) => event?.payload?.eventHash);
 
+  // The verification is stale when the timeline now shows a different number
+  // of events than were verified (for example an export appended EXPORT_OK).
+  // totalEvents is get-ledger's un-truncated count, so the 100-event chat cap
+  // cannot produce a false mismatch.
+  const ledgerEventCount = Array.isArray(ledger?.events)
+    ? (Number.isInteger(ledger?.totalEvents) ? ledger.totalEvents : ledger.events.length)
+    : null;
+  const ledgerLoaded = Array.isArray(ledger?.events) && ledger.events.length > 0;
+  const integrityStale = Boolean(
+    integrity?.verified
+    && ledgerEventCount !== null
+    && Number.isInteger(integrity?.eventCount)
+    && ledgerEventCount !== integrity.eventCount
+  );
+
   // Timeline: Step / Event / Result / Time / Hash from the append-only ledger.
   // The Hash column is the only addition; the existing columns keep their
   // order and meaning.
@@ -1275,25 +1304,46 @@ export function MissionControl() {
             {/* Hash-chain result, directly below the button bar. Success shows
                 the event count and the start of the root hash; a broken chain
                 names the first offending event and why it failed. */}
-            {integrity && (
-              integrity.verified ? (
-                <SectionMessage
-                  appearance="success"
-                  title={`Integrity verified (${integrity.eventCount}/${integrity.eventCount} events) · root: ${String(integrity.rootHash || '').slice(0, 12)}…`}
-                >
-                  <Text size="small">
-                    SHA-256 hash-chained append-only ledger · Stamped on Confluence audit export
-                  </Text>
+            {/* Always give the user a reason to press Verify integrity: a
+                loaded-but-unverified ledger gets the prompt too, not only a
+                ledger that grew after a previous check. While a check is in
+                flight we show a neutral message, so the stale prompt never
+                flashes for a split second. */}
+            {(verifying || integrity || ledgerLoaded) && (
+              verifying ? (
+                <SectionMessage appearance="info" title="Verifying hash chain…">
+                  <Text size="small">Checking every ledger event against its SHA-256 chain.</Text>
                 </SectionMessage>
+              ) : integrityStale ? (
+                // The ledger grew since the last check: the green banner would
+                // be misleading, so ask for one more click instead.
+                <SectionMessage appearance="info" title="New events recorded">
+                  <Text size="small">Click Verify integrity to re-verify the hash chain.</Text>
+                </SectionMessage>
+              ) : integrity ? (
+                integrity.verified ? (
+                  <SectionMessage
+                    appearance="success"
+                    title={`Integrity verified (${integrity.eventCount}/${integrity.eventCount} events) · root: ${String(integrity.rootHash || '').slice(0, 12)}…`}
+                  >
+                    <Text size="small">
+                      SHA-256 hash-chained append-only ledger · Stamped on Confluence audit export
+                    </Text>
+                  </SectionMessage>
+                ) : (
+                  <SectionMessage
+                    appearance="error"
+                    title={`Integrity check failed at event ${integrity.firstBrokenEventId}: ${integrity.reason}`}
+                  >
+                    <Text size="small">
+                      The ledger rows no longer match their stored hashes. Treat this run as untrusted
+                      until the mismatch is investigated.
+                    </Text>
+                  </SectionMessage>
+                )
               ) : (
-                <SectionMessage
-                  appearance="error"
-                  title={`Integrity check failed at event ${integrity.firstBrokenEventId}: ${integrity.reason}`}
-                >
-                  <Text size="small">
-                    The ledger rows no longer match their stored hashes. Treat this run as untrusted
-                    until the mismatch is investigated.
-                  </Text>
+                <SectionMessage appearance="info" title="Ledger loaded">
+                  <Text size="small">Click Verify integrity to check the SHA-256 hash chain.</Text>
                 </SectionMessage>
               )
             )}
