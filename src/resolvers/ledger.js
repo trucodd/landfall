@@ -350,6 +350,119 @@ export async function getLedger({ runId, limit } = {}) {
   };
 }
 
+// Event types that mean "a plan step was actually attempted" on the original
+// run. They are the left-hand side of the undo lineage viewer. The saga writes
+// WRITE_DEFERRED for deferred steps; DEFERRED is kept for older rows.
+const APPLIED_STEP_TYPES = new Set([
+  'WRITE_OK',
+  'WRITE_FAILED',
+  'REPLAY',
+  'DEFERRED',
+  'WRITE_DEFERRED',
+]);
+
+/**
+ * Normalise a rollback-run event into the short undo outcome shown in the UI.
+ * rollback.js writes event_type COMPENSATION with outcome APPLIED/SKIPPED/
+ * FAILED on the `${runId}-rb` run, so APPLIED becomes COMPENSATION_APPLIED.
+ * Anything unrecognised (or a missing event) is 'none'.
+ */
+function undoOutcomeOf(event) {
+  if (!event) return 'none';
+  const type = String(event.event_type || '').toUpperCase();
+  const outcome = String(event.outcome || '').toUpperCase();
+  if (type.includes('COMPENSATION')) {
+    if (outcome === 'APPLIED') return 'COMPENSATION_APPLIED';
+    if (outcome === 'SKIPPED') return 'SKIPPED';
+    if (outcome === 'FAILED') return 'FAILED';
+    return 'none';
+  }
+  if (outcome === 'APPLIED') return 'COMPENSATION_APPLIED';
+  if (outcome === 'SKIPPED' || outcome === 'FAILED') return outcome;
+  return 'none';
+}
+
+/**
+ * Pair each executed step of a run with its undo event from the linked
+ * rollback run. Pure: no SQL, no KVS, no clock.
+ *
+ * Pairing key: rollback.js writes the ORIGINAL plan step number as
+ * `payload.step` on every rollback event (its own `seq` restarts at 0 on the
+ * rollback run), so that field - not the rollback row's seq - is the link.
+ *
+ * Returns:
+ *   { runId, rollbackRunId, hasRollback, totalApplied, totalReversed,
+ *     pairs: [{ seq, action, applyOutcome, applyTime, undoOutcome, undoTime }] }
+ */
+export function pairUndoLineage({ runId = null, events = [], rollbackEvents = [] } = {}) {
+  const appliedEvents = (Array.isArray(events) ? events : [])
+    .filter((event) => APPLIED_STEP_TYPES.has(String(event?.event_type || '').toUpperCase()));
+
+  // One undo event per original step. LIFO execution order does not matter
+  // because the map is keyed by the original step seq.
+  const undoByStep = new Map();
+  for (const event of Array.isArray(rollbackEvents) ? rollbackEvents : []) {
+    const payload = parsePayloadObject(event?.payload);
+    const step = Number(payload.step);
+    if (Number.isInteger(step)) undoByStep.set(step, event);
+  }
+
+  const pairs = appliedEvents
+    .map((event) => {
+      const undo = undoByStep.get(Number(event.seq)) || null;
+      const payload = parsePayloadObject(event.payload);
+      const undoPayload = parsePayloadObject(undo?.payload);
+      // WRITE_DEFERRED is normalized so the UI can render a clean DEFERRED
+      // status instead of treating it as a pending reversal.
+      const applyOutcome = String(event.event_type || '').toUpperCase() === 'WRITE_DEFERRED'
+        ? 'DEFERRED'
+        : event.event_type || null;
+      return {
+        seq: Number(event.seq),
+        // The write action (e.g. post-comment) when the payload records it;
+        // otherwise the event type is the most honest label available.
+        action: payload.type || event.event_type || 'unknown',
+        applyOutcome,
+        applyTime: event.created_at || null,
+        undoOutcome: undoOutcomeOf(undo),
+        undoTime: undo?.created_at || null,
+        // Short failure text recorded by the rollback run (never a secret).
+        undoReason: undoPayload.reason || null,
+      };
+    })
+    .sort((a, b) => a.seq - b.seq);
+
+  const hasRollback = (Array.isArray(rollbackEvents) ? rollbackEvents : []).length > 0;
+  return {
+    runId,
+    rollbackRunId: hasRollback && runId ? `${runId}-rb` : null,
+    hasRollback,
+    totalApplied: pairs.length,
+    totalReversed: pairs.filter((pair) => pair.undoOutcome === 'COMPENSATION_APPLIED').length,
+    pairs,
+  };
+}
+
+/**
+ * Load a run's ledger plus (when it exists) its rollback run's ledger and
+ * build the side-by-side lineage. Read-only: no writes, no DDL.
+ */
+export async function getUndoLineage({ runId } = {}) {
+  assertRunId(runId);
+  const ledger = await getLedger({ runId });
+
+  // The rollback run id is deterministic; skip the second read when it would
+  // exceed the 64-character run id column and return an empty lineage instead.
+  const rollbackRunId = `${runId}-rb`;
+  let rollbackEvents = [];
+  if (rollbackRunId.length <= 64) {
+    const rollbackLedger = await getLedger({ runId: rollbackRunId });
+    rollbackEvents = rollbackLedger.events || [];
+  }
+
+  return pairUndoLineage({ runId, events: ledger.events || [], rollbackEvents });
+}
+
 // Pure trust rules over lf_runs rows. Rollback runs (run_id ending in -rb)
 // are excluded from the completed count and are reported separately, so a
 // rollback never inflates guided autonomy.

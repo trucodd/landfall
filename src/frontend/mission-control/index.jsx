@@ -20,13 +20,14 @@
 //
 // Only UI Kit components from @forge/react are used, per platform rules.
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
   DynamicTable,
   Heading,
   Inline,
+  Label,
   Link,
   Lozenge,
   SectionMessage,
@@ -37,6 +38,7 @@ import ForgeReconciler, {
   TabPanel,
   Tabs,
   Text,
+  Toggle,
   xcss,
   useProductContext,
 } from '@forge/react';
@@ -100,6 +102,13 @@ function asText(value) {
 // Small pluralisation helper so "STOP — 1 checks failed" never appears.
 function countNoun(count, singular, plural = `${singular}s`) {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+// Ledger timestamps are ISO strings; the compact tables only need the clock
+// part (HH:MM:SS). Anything unparseable is shown verbatim rather than dropped.
+function shortTime(value) {
+  const match = String(value || '').match(/(\d{2}:\d{2}:\d{2})/);
+  return match ? match[1] : (value || '-');
 }
 
 // DynamicTable helpers: a row is a key plus an array of cells.
@@ -240,6 +249,17 @@ export function MissionControl() {
   // user presses "Verify integrity"; when set it also unlocks the Hash column
   // on the existing ledger table.
   const [integrity, setIntegrity] = useState(null);
+  // Side-by-side apply/undo pairs for the current run (get-undo-lineage).
+  const [undoLineage, setUndoLineage] = useState(null);
+  // Opt-in approval controls. OFF is the safe default: REQUESTER_ONLY stays
+  // in force so a solo tester can approve their own plan.
+  const [approvalControls, setApprovalControls] = useState({
+    escalateHighBlastRadius: false,
+    basePolicy: 'REQUESTER_ONLY',
+  });
+  // True while a Toggle change is being persisted; disables the switch so two
+  // fast flips cannot race and leave the wrong value in KVS.
+  const [escalationBusy, setEscalationBusy] = useState(false);
 
   // --- New, view-only state for the flagship layout. -----------------------
   // Which tab is visible. Controlled so an action can reveal its own result.
@@ -251,6 +271,27 @@ export function MissionControl() {
   const [trust, setTrust] = useState(null);
 
   const runId = plan?.runId || verdict?.runId || bundle?.runId || null;
+
+  // Read the stored approval controls once when the panel opens. A failure
+  // keeps the OFF defaults instead of blocking the panel.
+  const loadApprovalControls = async () => {
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'get-approval-controls',
+        input: {},
+      });
+      setApprovalControls({
+        escalateHighBlastRadius: Boolean(result?.escalateHighBlastRadius),
+        basePolicy: result?.basePolicy || 'REQUESTER_ONLY',
+      });
+    } catch (error) {
+      console.error('Landfall approval controls load failed:', error.message);
+    }
+  };
+
+  useEffect(() => {
+    loadApprovalControls();
+  }, []);
 
   // --- Action handlers (unchanged behaviour). ------------------------------
   const runLedgerSelfTest = async () => {
@@ -349,6 +390,32 @@ export function MissionControl() {
     }
   };
 
+  // Load the side-by-side apply/undo pairs. Called by the button and right
+  // after a rollback completes; quiet mode keeps the rollback status line.
+  const loadUndoLineage = async (targetRunId = runId, { quiet = false } = {}) => {
+    if (!targetRunId) {
+      if (!quiet) setStatus('No run id yet; run pre-flight first.');
+      return;
+    }
+    if (!quiet) setStatus(`Loading undo lineage for ${targetRunId}...`);
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'get-undo-lineage',
+        input: { runId: targetRunId },
+      });
+      setUndoLineage(result);
+      if (!quiet) {
+        setStatus(result?.hasRollback
+          ? `Undo lineage: ${result.totalReversed}/${result.totalApplied} change(s) reversed.`
+          : 'Undo lineage loaded; no rollback run yet.');
+      }
+      setSelectedTab(2);
+    } catch (error) {
+      console.error('Landfall undo lineage load failed:', error);
+      if (!quiet) setStatus(`Undo lineage error: ${error?.message || String(error)}`);
+    }
+  };
+
   const runRollback = async () => {
     setStatus('Executing rollback run...');
     try {
@@ -358,6 +425,8 @@ export function MissionControl() {
       });
       setRollback(result);
       setStatus(`Rollback run ${result.runId}: reversed ${result.reversed} write(s).`);
+      // Refresh the lineage viewer immediately with the new rollback rows.
+      await loadUndoLineage(runId, { quiet: true });
     } catch (error) {
       console.error('Landfall rollback failed:', error.message);
       setStatus(`Rollback error: ${error.message}`);
@@ -514,6 +583,46 @@ export function MissionControl() {
     } catch (error) {
       setStatus(`Kill switch error: ${error?.message || String(error)}`);
     }
+  };
+
+  // Persist the escalation toggle immediately (no Save button). Local state
+  // updates first so the Safety/Preview hint flips at once; it is reconciled
+  // with the stored KVS value on success and reverted on failure.
+  const persistEscalation = async (next) => {
+    const previous = approvalControls.escalateHighBlastRadius;
+    setEscalationBusy(true);
+    setApprovalControls((current) => ({ ...current, escalateHighBlastRadius: next }));
+    setStatus(`Saving approval controls (HIGH blast-radius escalation ${next ? 'ON' : 'OFF'})...`);
+    try {
+      const result = await invoke('landfall-dispatch', {
+        actionKey: 'save-approval-controls',
+        input: { escalateHighBlastRadius: next },
+      });
+      setApprovalControls((current) => ({
+        ...current,
+        escalateHighBlastRadius: Boolean(result?.escalateHighBlastRadius),
+        basePolicy: result?.basePolicy || current.basePolicy,
+      }));
+      setStatus(next
+        ? 'HIGH blast radius will require INDEPENDENT approval.'
+        : 'Approval policy unchanged: REQUESTER_ONLY by default.');
+    } catch (error) {
+      // Put the switch back where it was: nothing was persisted.
+      setApprovalControls((current) => ({ ...current, escalateHighBlastRadius: previous }));
+      console.error('Landfall approval controls save failed:', error.message);
+      setStatus(`Approval controls error: ${error.message}`);
+    } finally {
+      setEscalationBusy(false);
+    }
+  };
+
+  // The Toggle reports a ChangeEvent; accept a plain boolean too so the
+  // handler stays correct if the runtime passes the value directly.
+  const toggleEscalation = (event) => {
+    const next = typeof event === 'boolean'
+      ? event
+      : Boolean(event?.target?.checked ?? !approvalControls.escalateHighBlastRadius);
+    persistEscalation(next);
   };
 
   // Recovery actions wired to the engine's typed recovery kinds. Each one is
@@ -701,6 +810,15 @@ export function MissionControl() {
   // Blast radius summary for the current bundle (Safety check tab).
   const blastRadius = bundle ? blastRadiusInfo(bundle) : null;
 
+  // HIGH blast-radius hint, shared by Safety check and Preview & approve.
+  // Mirrors resolveEffectivePolicy: escalation only applies when the opt-in
+  // setting is ON and the tier is HIGH.
+  const highBlastHint = blastRadius?.tier === 'HIGH'
+    ? (approvalControls.escalateHighBlastRadius
+      ? 'Escalated to INDEPENDENT approval (HIGH blast radius)'
+      : 'HIGH blast radius — consider independent approval')
+    : null;
+
   // Export result message, shared by the Preview and Timeline tabs so the
   // clickable Confluence link is visible wherever the export button lives.
   // pageUrl is present on both a fresh export and an idempotent replay (the
@@ -851,6 +969,40 @@ export function MissionControl() {
     ])
   );
 
+  // Side-by-side undo lineage: one row per executed step, pairing what the
+  // saga applied with what the rollback run reversed.
+  const lineageRows = (undoLineage?.pairs || []).map((pair) => {
+    // A deferred step was never applied, so it is not "pending reversal":
+    // render it as DEFERRED with a neutral lozenge.
+    const deferred = pair.applyOutcome === 'DEFERRED';
+    const status = deferred
+      ? 'DEFERRED'
+      : pair.undoOutcome === 'COMPENSATION_APPLIED'
+        ? 'REVERSED'
+        : pair.undoOutcome === 'FAILED' ? 'FAILED' : 'PENDING';
+    const appearance = status === 'REVERSED'
+      ? 'success'
+      : status === 'FAILED'
+        ? 'removed'
+        : status === 'DEFERRED' ? 'default' : 'moved';
+    return row(`lineage-${pair.seq}`, [
+      cell('step', String(pair.seq)),
+      cell('applied', `${pair.applyOutcome || '-'} · ${shortTime(pair.applyTime)}`),
+      cell('reversed', pair.undoOutcome === 'none'
+        ? '-'
+        : `${pair.undoOutcome} · ${shortTime(pair.undoTime)}`),
+      cell('status', (
+        <Stack space="space.025">
+          <Lozenge appearance={appearance}>{status}</Lozenge>
+          {/* The rollback records a short reason on failure; show it inline. */}
+          {status === 'FAILED' && pair.undoReason && (
+            <Text size="small" color="color.text.subtle">{pair.undoReason}</Text>
+          )}
+        </Stack>
+      )),
+    ]);
+  });
+
   const sectionRows = Object.entries(bundle?.sections || {}).map(([name, rowsValue]) =>
     row(name, [cell('section', name), cell('count', String((rowsValue || []).length))])
   );
@@ -986,6 +1138,9 @@ export function MissionControl() {
                 <Text size="small" color="color.text.subtle">{blastRadius.text}</Text>
               </Inline>
             )}
+            {highBlastHint && (
+              <Text size="small" color="color.text.subtle">{highBlastHint}</Text>
+            )}
             {(bundle?.findings || [])
               .filter((finding) => ['TWG_ERROR', 'EMPTY_BUNDLE', 'BUNDLE_LOSS'].includes(finding.check))
               .map((finding, index) => (
@@ -1033,6 +1188,9 @@ export function MissionControl() {
                   <Text size="small" color="color.text.subtle">
                     {`Review each change. Nothing is written until you apply the plan. ${deferredCount} of ${plannedWrites.length} step(s) are deferred to the companion app.`}
                   </Text>
+                  {highBlastHint && (
+                    <Text size="small" color="color.text.subtle">{highBlastHint}</Text>
+                  )}
                 </Stack>
 
                 {previewRows.length > 0 && (
@@ -1087,7 +1245,7 @@ export function MissionControl() {
                 )}
                 {rollback && (
                   <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
-                    <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
+                    <Text>{`Rollback run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
                   </SectionMessage>
                 )}
                 {exportStatusMessage}
@@ -1109,6 +1267,7 @@ export function MissionControl() {
             <Inline space="space.100" shouldWrap>
               <Button onClick={viewLedger}>View ledger</Button>
               <Button onClick={verifyIntegrity}>Verify integrity</Button>
+              <Button onClick={() => loadUndoLineage()}>View rollback lineage</Button>
               <Button onClick={exportEvidence}>Export audit page</Button>
               <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
             </Inline>
@@ -1162,6 +1321,33 @@ export function MissionControl() {
               </SectionMessage>
             )}
 
+            {/* Side-by-side undo lineage: rendered once loaded (button click,
+                or automatically right after a rollback completes). */}
+            {undoLineage && (
+              <Stack space="space.100">
+                <Text size="small" color="color.text.subtle">
+                  {`Reversibility: ${undoLineage.totalReversed}/${undoLineage.totalApplied} changes reversed · ${undoLineage.rollbackRunId ? `linked rollback run ${undoLineage.rollbackRunId}` : 'no rollback run yet'}`}
+                </Text>
+                {lineageRows.length > 0 ? (
+                  <DynamicTable
+                    head={{
+                      cells: [
+                        { key: 'step', content: 'Step' },
+                        { key: 'applied', content: 'Applied' },
+                        { key: 'reversed', content: 'Reversed' },
+                        { key: 'status', content: 'Status' },
+                      ],
+                    }}
+                    rows={lineageRows}
+                  />
+                ) : (
+                  <Text size="small" color="color.text.subtle">
+                    No executed steps recorded for this run yet.
+                  </Text>
+                )}
+              </Stack>
+            )}
+
             <Button appearance="link" onClick={() => setShowRawLedger(!showRawLedger)}>
               {showRawLedger ? 'Hide raw technical ARIs & ledger payloads' : 'Show raw technical ARIs & ledger payloads'}
             </Button>
@@ -1181,7 +1367,7 @@ export function MissionControl() {
             )}
             {rollback && (
               <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
-                <Text>{`Rollback run ${rollback.runId}: reversed ${rollback.reversed} write(s).`}</Text>
+                <Text>{`Rollback run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
               </SectionMessage>
             )}
           </Stack>
@@ -1209,6 +1395,39 @@ export function MissionControl() {
                     {halted ? 'Resume Landfall' : 'Halt Landfall'}
                   </Button>
                   <Button onClick={refreshHaltStatus}>Refresh status</Button>
+                </Inline>
+              </Stack>
+            </Box>
+
+            <Box xcss={sectionCardXcss}>
+              <Stack space="space.100">
+                <Heading size="small">Approval Controls</Heading>
+                <Text size="small">
+                  A HIGH blast-radius plan can require a second approver. This stays OFF by default,
+                  so REQUESTER_ONLY remains the policy and a solo tester is never blocked.
+                </Text>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Lozenge appearance={approvalControls.escalateHighBlastRadius ? 'moved' : 'default'}>
+                    {`Auto-escalate: ${approvalControls.escalateHighBlastRadius ? 'ON' : 'OFF'}`}
+                  </Lozenge>
+                  <Text size="small" color="color.text.subtle">
+                    {`Base policy: ${approvalControls.basePolicy}`}
+                  </Text>
+                </Inline>
+                {/* Controlled Toggle: flipping it saves to KVS immediately,
+                    so there is no Save button and the change survives a
+                    reload (get-approval-controls re-reads it on mount). */}
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Toggle
+                    id="lf-escalate-high-blast"
+                    name="escalateHighBlastRadius"
+                    isChecked={approvalControls.escalateHighBlastRadius}
+                    isDisabled={escalationBusy}
+                    onChange={toggleEscalation}
+                  />
+                  <Label labelFor="lf-escalate-high-blast">
+                    Auto-escalate HIGH blast radius to Independent approval
+                  </Label>
                 </Inline>
               </Stack>
             </Box>

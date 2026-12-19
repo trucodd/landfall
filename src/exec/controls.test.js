@@ -8,6 +8,10 @@ import {
   approvalLatencyMs,
   computePlanHash,
   haltKey,
+  escalationKey,
+  escalateFlag,
+  blastRadiusFacts,
+  resolveEffectivePolicy,
   RUBBER_STAMP_MS,
 } from './controls.js';
 
@@ -76,4 +80,82 @@ test('computePlanHash is stable and detects tamper (TOCTOU)', () => {
 test('haltKey is namespaced', () => {
   assert.equal(haltKey('site-1'), 'lf:halt:site-1');
   assert.equal(haltKey(), 'lf:halt:default');
+});
+
+test('escalation setting is namespaced and defaults to OFF', () => {
+  assert.equal(escalationKey(), 'lf:escalate:default');
+  assert.equal(escalationKey('site-1'), 'lf:escalate:site-1');
+  assert.equal(escalateFlag(undefined), false);
+  assert.equal(escalateFlag(false), false);
+  assert.equal(escalateFlag('false'), false);
+  assert.equal(escalateFlag(true), true);
+  assert.equal(escalateFlag('true'), true);
+});
+
+test('resolveEffectivePolicy with escalation OFF keeps REQUESTER_ONLY', () => {
+  // This is the default: solo testers are never blocked, even at HIGH.
+  assert.deepEqual(
+    resolveEffectivePolicy({
+      basePolicy: 'REQUESTER_ONLY',
+      blastRadiusTier: 'HIGH',
+      escalateHighBlastRadius: false,
+    }),
+    { effectivePolicy: 'REQUESTER_ONLY', escalated: false }
+  );
+});
+
+test('resolveEffectivePolicy with escalation ON only upgrades HIGH', () => {
+  assert.deepEqual(
+    resolveEffectivePolicy({
+      basePolicy: 'REQUESTER_ONLY',
+      blastRadiusTier: 'HIGH',
+      escalateHighBlastRadius: true,
+    }),
+    {
+      effectivePolicy: 'INDEPENDENT',
+      escalated: true,
+      reason: 'HIGH blast radius escalated to independent approval',
+    }
+  );
+  for (const tier of ['LOW', 'MEDIUM']) {
+    assert.deepEqual(
+      resolveEffectivePolicy({
+        basePolicy: 'REQUESTER_ONLY',
+        blastRadiusTier: tier,
+        escalateHighBlastRadius: true,
+      }),
+      { effectivePolicy: 'REQUESTER_ONLY', escalated: false }
+    );
+  }
+});
+
+test('resolveEffectivePolicy preserves an explicit INDEPENDENT base policy', () => {
+  assert.deepEqual(
+    resolveEffectivePolicy({
+      basePolicy: 'INDEPENDENT',
+      blastRadiusTier: 'LOW',
+      escalateHighBlastRadius: false,
+    }),
+    { effectivePolicy: 'INDEPENDENT', escalated: false }
+  );
+});
+
+test('blastRadiusFacts computes the tier and guards missing sections/owners', () => {
+  // An empty bundle is LOW with zero counts - no crash on missing sections.
+  assert.deepEqual(blastRadiusFacts({}), {
+    tier: 'LOW', blockers: 0, specs: 0, goals: 0, owners: 0,
+  });
+  // Any goal is HIGH; sections.user may be absent (owners simply stays 0).
+  const high = blastRadiusFacts({
+    sections: { specs: [{ id: 's1' }, { id: 's2' }], blockers: [{ id: 'b1' }], goals: [{ id: 'g1' }] },
+  });
+  assert.equal(high.tier, 'HIGH');
+  assert.equal(high.specs, 2);
+  assert.equal(high.blockers, 1);
+  assert.equal(high.owners, 0);
+  // Two combined items is MEDIUM.
+  assert.equal(
+    blastRadiusFacts({ sections: { specs: [{ id: 's1' }], blockers: [{ id: 'b1' }] } }).tier,
+    'MEDIUM'
+  );
 });

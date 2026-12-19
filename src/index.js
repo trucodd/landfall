@@ -12,6 +12,7 @@
 import kvs from '@forge/kvs';
 import {
   getLedger,
+  getUndoLineage,
   seedSyntheticRun,
   getTrustSummary,
   verifyLedgerChain,
@@ -38,7 +39,15 @@ import {
 import { seedDemoData, purgeDemoData } from './demo/seed.js';
 import { exportLedger } from './exec/export.js';
 import { draftCriteria } from './preflight/draft.js';
-import { isHalted, haltKey } from './exec/controls.js';
+import {
+  approvalPolicy,
+  blastRadiusFacts,
+  escalateFlag,
+  escalationKey,
+  isHalted,
+  haltKey,
+  resolveEffectivePolicy,
+} from './exec/controls.js';
 import {
   assertJiraAdmin,
   getBbConfig,
@@ -76,6 +85,28 @@ function parseKvs(value) {
 async function readJson(key) {
   const value = await kvs.get(key);
   return value ? parseKvs(value) : null;
+}
+
+// Approval controls are one opt-in boolean in KVS next to the halt flag.
+// Default OFF keeps REQUESTER_ONLY, so solo testers are never blocked.
+async function loadApprovalControls() {
+  const stored = await kvs.get(escalationKey());
+  return {
+    escalateHighBlastRadius: escalateFlag(stored),
+    basePolicy: approvalPolicy(process.env.LANDFALL_APPROVAL_POLICY),
+  };
+}
+
+// Bundle-scoped policy resolution shared by get-plan, approve-plan and
+// post-verdict. Missing sections are tolerated by blastRadiusFacts().
+function policyForBundle(bundle, controls) {
+  const blastRadius = blastRadiusFacts(bundle);
+  const policy = resolveEffectivePolicy({
+    basePolicy: controls.basePolicy,
+    blastRadiusTier: blastRadius.tier,
+    escalateHighBlastRadius: controls.escalateHighBlastRadius,
+  });
+  return { blastRadius, policy };
 }
 
 async function loadBundleForPreflight(input, payload, context) {
@@ -156,9 +187,15 @@ export async function dispatch(payload = {}, context = {}) {
       if (!stored) {
         throw new Error('No stored verdict for this runId; run preflight-check first');
       }
+      // The comment gets a blast-radius note when the bundle is HIGH. It is
+      // best effort: a missing bundle or owner section never blocks posting.
+      const bundle = await readJson(`lf:bundle:${input.runId}`);
+      const controls = await loadApprovalControls();
+      const { blastRadius, policy } = policyForBundle(bundle, controls);
       const posted = await postVerdictComment({
         issueKey: stored.issueKey,
         verdict: stored.verdict,
+        blastRadius: { ...blastRadius, escalated: policy.escalated },
       });
       return { ok: true, action: 'post-verdict', ...posted };
     }
@@ -171,16 +208,18 @@ export async function dispatch(payload = {}, context = {}) {
       }
       const { verdict, bundle } = await requireRun(input.runId);
       // Read the saved companion settings only to decide whether steps 5 and
-      // 6 are executable. The config (including its secret) never enters the
-      // plan or any response; the bridge client loads it again when writing.
-      let bbConfigured = false;
+      // 6 are executable, and to give them a readable repository target. The
+      // config (including its secret) never enters the plan or any response;
+      // the bridge client loads it again when writing.
+      let bbConfig = { configured: false, repo: '' };
       try {
-        bbConfigured = (await loadBackendBbConfig()).configured;
+        bbConfig = await loadBackendBbConfig();
       } catch (error) {
         // Fail closed: an unreadable setting means the companion stays off,
         // so the plan keeps the two Bitbucket steps deferred.
-        bbConfigured = false;
+        bbConfig = { configured: false, repo: '' };
       }
+      const bbConfigured = bbConfig.configured;
       const plan = buildExecutionPlan({
         bundle,
         verdict: verdict.verdict,
@@ -188,12 +227,20 @@ export async function dispatch(payload = {}, context = {}) {
         pageId: input.pageId,
         repo: input.repo,
         bbConfigured,
+        bbRepo: bbConfig.repo,
       });
+      // Report the approval policy this plan would face. Default OFF keeps the
+      // base policy (REQUESTER_ONLY); HIGH + the opt-in escalates to
+      // INDEPENDENT. Nothing is saved or signed here.
+      const controls = await loadApprovalControls();
+      const { blastRadius, policy } = policyForBundle(bundle, controls);
       await kvs.set(`lf:plan:${input.runId}`, JSON.stringify(plan));
       return {
         ok: true,
         action: 'get-plan',
         plan,
+        blastRadius,
+        approvalPolicy: policy,
         dryRun: plan.writes.map((step) => ({
           seq: step.seq,
           type: step.type,
@@ -206,7 +253,7 @@ export async function dispatch(payload = {}, context = {}) {
     // Single-use, expiring approval signed with the context accountId [S51].
     case 'approve-plan': {
       const accountId = accountIdFrom(payload, context);
-      const { verdict } = await requireRun(input.runId);
+      const { verdict, bundle } = await requireRun(input.runId);
       // Stage 4 only runs after a GO or CONDITIONAL GO verdict; a NO_GO run
       // can never be approved [S73].
       if (verdict.verdict?.band === 'NO_GO') {
@@ -215,14 +262,26 @@ export async function dispatch(payload = {}, context = {}) {
       const plan = await readJson(`lf:plan:${input.runId}`);
       if (!plan) throw new Error('No plan for this runId; call get-plan first');
 
-      const approval = buildApproval({
-        runId: input.runId,
-        issueKey: verdict.issueKey,
-        accountId,
-        verdict: verdict.verdict,
-        plan,
+      // Effective policy for THIS plan: the base policy unless the operator
+      // opted into escalation and the bundle's blast radius is HIGH.
+      const controls = await loadApprovalControls();
+      const { blastRadius, policy } = policyForBundle(bundle, controls);
+      const approval = {
+        ...buildApproval({
+          runId: input.runId,
+          issueKey: verdict.issueKey,
+          accountId,
+          verdict: verdict.verdict,
+          plan,
+        }),
+        // Additive audit fields; they are outside `scope`, so they do not
+        // change the single-use signature.
+        blastRadius,
+        escalation: policy,
+      };
+      const signed = signApproval(approval, accountId, Date.now(), {
+        policy: policy.effectivePolicy,
       });
-      const signed = signApproval(approval, accountId);
       await saveApproval(signed);
       return {
         ok: true,
@@ -234,6 +293,8 @@ export async function dispatch(payload = {}, context = {}) {
           scope: signed.scope,
           risk: signed.risk,
           control: signed.control,
+          escalation: signed.escalation,
+          blastRadius: signed.blastRadius,
         },
       };
     }
@@ -292,6 +353,28 @@ export async function dispatch(payload = {}, context = {}) {
       };
     }
 
+    // Read-only side-by-side undo lineage: pairs each executed step of the run
+    // with its compensation event from the linked `${runId}-rb` rollback run.
+    // No writes and no DDL; the -rb run may not exist yet (hasRollback false).
+    case 'get-undo-lineage': {
+      const resolved = await resolveLatestRunId(input, payload, context);
+      if (!resolved.runId) {
+        return {
+          ok: false,
+          action: 'get-undo-lineage',
+          runId: null,
+          rollbackRunId: null,
+          hasRollback: false,
+          totalApplied: 0,
+          totalReversed: 0,
+          pairs: [],
+          error: 'No runId provided and no latest run found for this account.',
+        };
+      }
+      const lineage = await getUndoLineage({ runId: resolved.runId });
+      return { ok: true, action: 'get-undo-lineage', ...lineage };
+    }
+
     // P9-9: deterministic draft criteria (GET, zero egress).
     case 'draft-criteria': {
       const resolved = await resolveLatestRunId(input, payload, context);
@@ -332,6 +415,23 @@ export async function dispatch(payload = {}, context = {}) {
       const env = process.env.LANDFALL_HALT;
       const halted = isHalted(env, kvsFlag === true || kvsFlag === 'true');
       return { ok: true, action: 'get-halt-status', halted, env: env ?? null, kvs: kvsFlag ?? false };
+    }
+
+    // Opt-in approval controls. The setting is installation-wide KVS state;
+    // reading it is GET, saving it is UPDATE and returns the stored value.
+    case 'get-approval-controls': {
+      const controls = await loadApprovalControls();
+      return { ok: true, action: 'get-approval-controls', ...controls };
+    }
+    case 'save-approval-controls': {
+      const next = escalateFlag(input.escalateHighBlastRadius);
+      await kvs.set(escalationKey(), next);
+      return {
+        ok: true,
+        action: 'save-approval-controls',
+        escalateHighBlastRadius: next,
+        basePolicy: approvalPolicy(process.env.LANDFALL_APPROVAL_POLICY),
+      };
     }
 
     // Bitbucket companion settings. These three actions back the dedicated

@@ -25,7 +25,7 @@ import {
   restoreIssueFields,
   revertTransition,
   deleteOwnComment,
-  restorePageVersion,
+  restorePage,
   deleteBranch,
   declinePr,
 } from './inverses.js';
@@ -53,28 +53,97 @@ async function readJson(key) {
   return value ? parseKvs(value) : null;
 }
 
-// Collect the executed writes (WRITE_OK ledger rows) for a run, in LIFO
-// order (descending seq). Each row's payload carries the step type, the
-// idempotency key and the step diff; the step's target comes from the plan.
-async function buildRollbackSteps(runId) {
-  const plan = await readJson(`lf:plan:${runId}`);
-  if (!plan || !Array.isArray(plan.writes)) {
-    throw new Error('No plan for this runId; call get-plan first');
+/**
+ * Pure: choose the plan steps that need an inverse, in LIFO order.
+ *
+ * A step counts as applied when the ledger has WRITE_OK (it ran) or REPLAY
+ * (its idempotency cache was hit, so the effect already exists). Rows are
+ * deduped by seq so one step is rolled back once, then sorted descending: the
+ * last write is undone first.
+ *
+ * The final filter keeps any step that has a target, and ALWAYS keeps
+ * Bitbucket steps: their target can legitimately be empty (the repository may
+ * only live in the companion settings), yet their inverse needs only the
+ * branch/PR identifiers cached by the saga.
+ */
+export function selectRollbackSteps({ planWrites = [], ledgerEvents = [] } = {}) {
+  const stepBySeq = new Map(
+    (Array.isArray(planWrites) ? planWrites : []).map((step) => [step.seq, step])
+  );
+
+  const appliedBySeq = new Map();
+  for (const event of Array.isArray(ledgerEvents) ? ledgerEvents : []) {
+    if (event?.event_type !== 'WRITE_OK' && event?.event_type !== 'REPLAY') continue;
+    // A later row for the same seq is the most recent outcome for that step.
+    appliedBySeq.set(event.seq, event);
   }
-  const stepBySeq = new Map(plan.writes.map((step) => [step.seq, step]));
 
-  const ledger = await getLedger({ runId });
-  const writeOkEvents = ledger.events
-    .filter((event) => event.event_type === 'WRITE_OK')
-    .sort((a, b) => b.seq - a.seq); // LIFO
-
-  return writeOkEvents
+  return [...appliedBySeq.values()]
+    .sort((a, b) => b.seq - a.seq) // LIFO
     .map((event) => {
       const step = stepBySeq.get(event.seq);
       if (!step) throw new Error(`No plan step for seq ${event.seq}`);
       return step;
     })
-    .filter((step) => step.target);
+    .filter((step) => step.target || step.product === 'bitbucket');
+}
+
+// Collect the steps to undo for a run from its stored plan and ledger.
+async function buildRollbackSteps(runId) {
+  const plan = await readJson(`lf:plan:${runId}`);
+  if (!plan || !Array.isArray(plan.writes)) {
+    throw new Error('No plan for this runId; call get-plan first');
+  }
+  const ledger = await getLedger({ runId });
+  return selectRollbackSteps({ planWrites: plan.writes, ledgerEvents: ledger.events });
+}
+
+/**
+ * Pure: the Confluence version number the restore inverse should target.
+ *
+ * `before.version` is the page version captured before the forward write and
+ * is preferred. Older caches may only carry the post-write version (`after`)
+ * or the summarized `version`, so both are accepted as `- 1` fallbacks. A
+ * missing number stays null and lets restorePageVersion fail with its own
+ * explicit 400 instead of restoring a random version.
+ */
+export function rollbackVersionNumber(cached = {}) {
+  return cached?.before?.version
+    ?? (cached?.after?.version ? cached.after.version - 1 : null)
+    ?? (cached?.version ? cached.version - 1 : null);
+}
+
+/**
+ * Pure: honest counters for a rollback run. `reversed` counts successful
+ * inverses only; attempts that failed or were skipped are reported separately
+ * so a partial rollback can never look like a full success.
+ */
+export function rollbackSummary({ steps = [], outcomes = [] } = {}) {
+  const list = Array.isArray(outcomes) ? outcomes : [];
+  const reversed = list.filter((item) => item.state === 'APPLIED').length;
+  const failed = list.filter((item) => item.state === 'FAILED').length;
+  const skipped = list.filter((item) => item.state === 'SKIPPED').length;
+  return {
+    ok: failed === 0,
+    reversed,
+    failed,
+    skipped,
+    total: Array.isArray(steps) ? steps.length : 0,
+  };
+}
+
+// Short, safe failure text for the ledger and logs. Never a secret or a full
+// upstream body: one error message, capped.
+//
+// Confluence v1 errors use `{ statusCode, message }` while Jira/Forge shapes
+// use `errorMessages`, so both are read - otherwise a real 400 collapses to
+// the useless "status 400" we saw on the live rollback.
+export function shortReason(result) {
+  const raw = result?.body?.errorMessages?.[0]
+    || result?.body?.message
+    || result?.reason
+    || `status ${result?.status}`;
+  return String(raw).slice(0, 200);
 }
 
 // Map a plan step to its inverse primitive and the arguments required to
@@ -109,10 +178,15 @@ async function inverseForStep(runId, step, bridge) {
     case 'restore-page-version':
       return {
         skipped: false,
-        fn: restorePageVersion,
+        // restorePage prefers the cached old body (v2 PUT) and only uses the
+        // v1 version restore when that body is missing.
+        fn: restorePage,
         args: {
           pageId: pageIdFromTarget(step.target),
-          versionNumber: cached.before?.version,
+          cached,
+          // Prefer the captured before-version; fall back to the post-write
+          // version (or the summarized version) minus one for older caches.
+          targetVersion: rollbackVersionNumber(cached),
         },
       };
     // The forward Bitbucket writes cached the created branch/PR id in their
@@ -168,6 +242,7 @@ export async function executeRollback({ runId, bitbucketBridge } = {}) {
   // the reversal rows appended to the original run.
   let rollbackSeq = 0;
   let originalSeq = (ledger.events.length > 0 ? Math.max(...ledger.events.map((e) => e.seq)) : 0) + 1;
+  const outcomes = [];
 
   for (const step of steps) {
     // P9-7: the same idem key the saga used at registration is the step_id
@@ -188,6 +263,7 @@ export async function executeRollback({ runId, bitbucketBridge } = {}) {
     // 2. Load the inverse for this step (LIFO order = reverse seq).
     const inverse = await inverseForStep(runId, step, bitbucketBridge);
     if (inverse.skipped) {
+      // Truly skipped: no inverse could be built (e.g. no cached identifiers).
       await setCompensationStatus({ stepId, status: 'SKIPPED' });
       await appendLedgerEvent({
         runId: rollbackRunId,
@@ -196,6 +272,7 @@ export async function executeRollback({ runId, bitbucketBridge } = {}) {
         payload: { step: step.seq, type: step.type, skipped: true, reason: inverse.reason },
         outcome: 'SKIPPED',
       });
+      outcomes.push({ seq: step.seq, type: step.type, state: 'SKIPPED', reason: inverse.reason });
       continue;
     }
 
@@ -206,24 +283,48 @@ export async function executeRollback({ runId, bitbucketBridge } = {}) {
     } catch (error) {
       result = { ok: false, status: 500, body: { errorMessages: [error.message] } };
     }
-    await setCompensationStatus({
-      stepId,
-      status: result.ok ? 'APPLIED' : 'SKIPPED',
-    });
+    // A deliberate skip (e.g. the version to restore is no longer older than
+    // the current one) is not a failure: record it as SKIPPED.
+    const state = result.ok ? 'APPLIED' : result.skipped ? 'SKIPPED' : 'FAILED';
+    if (result.ok) {
+      await setCompensationStatus({ stepId, status: 'APPLIED' });
+    } else if (result.skipped) {
+      await setCompensationStatus({ stepId, status: 'SKIPPED' });
+    } else {
+      // lf_compensations only allows PENDING/APPLIED/SKIPPED, so a failed
+      // inverse stays PENDING instead of being mislabelled as skipped. The
+      // failure itself is recorded (with a reason) in the ledger below.
+      console.error('[rollback]', step.type, result.status, shortReason(result));
+    }
+    const reason = result.ok ? null : shortReason(result);
     await appendLedgerEvent({
       runId: rollbackRunId,
       seq: rollbackSeq++,
       eventType: 'COMPENSATION',
-      payload: { step: step.seq, type: step.type, ok: result.ok, status: result.status },
-      outcome: result.ok ? 'APPLIED' : 'FAILED',
+      payload: {
+        step: step.seq,
+        type: step.type,
+        ok: result.ok,
+        status: result.status,
+        ...(result.skipped ? { skipped: true } : {}),
+        ...(reason ? { reason } : {}),
+      },
+      outcome: state,
+    });
+    outcomes.push({
+      seq: step.seq,
+      type: step.type,
+      state,
+      status: result.status,
+      ...(reason ? { reason } : {}),
     });
   }
 
   await updateRun({ runId: rollbackRunId, state: 'VERIFYING' });
+  // ok is false when any inverse failed; reversed counts successes only.
   return {
-    ok: true,
+    ...rollbackSummary({ steps, outcomes }),
     runId: rollbackRunId,
-    reversed: steps.length,
-    results: steps.map((step) => ({ seq: step.seq, type: step.type })),
+    results: outcomes,
   };
 }

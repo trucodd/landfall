@@ -42,8 +42,26 @@ function findingItem(finding) {
   return { type: 'listItem', content: [{ type: 'paragraph', content: parts }] };
 }
 
+/**
+ * One-paragraph blast-radius note for a HIGH-radius bundle. Mentions the
+ * affected spec/blocker counts (and owners only when they are known). Every
+ * lookup is guarded, so a bundle without owners never crashes the comment.
+ */
+function blastRadiusNote(blastRadius) {
+  const owners = Number(blastRadius?.owners) || 0;
+  const clauses = [
+    `${Number(blastRadius?.specs) || 0} shared spec(s)`,
+    `${Number(blastRadius?.blockers) || 0} linked ticket(s)`,
+  ];
+  if (owners > 0) clauses.push(`${owners} owner(s)`);
+  const tail = blastRadius?.escalated
+    ? 'Independent approval is enforced (auto-escalated).'
+    : 'Consider independent approval.';
+  return `Blast radius: HIGH - ${clauses.join(', ')} in scope. ${tail}`;
+}
+
 /** Build the ADF document the engine's verdict produces. Pure and testable. */
-export function buildVerdictDocument(verdict) {
+export function buildVerdictDocument(verdict, { blastRadius = null } = {}) {
   const actions = [...new Set(
     verdict.findings
       .map((item) => item.recovery?.kind)
@@ -69,6 +87,11 @@ export function buildVerdictDocument(verdict) {
     content.push({ type: 'bulletList', content: verdict.findings.map(findingItem) });
   }
 
+  // Only a HIGH blast radius gets a note; MEDIUM/LOW stay silent.
+  if (String(blastRadius?.tier || '').toUpperCase() === 'HIGH') {
+    content.push({ type: 'paragraph', content: richText(blastRadiusNote(blastRadius)) });
+  }
+
   content.push({
     type: 'paragraph',
     content: richText(
@@ -86,7 +109,7 @@ export function buildVerdictDocument(verdict) {
  * Returns { posted, replayed, commentId } so the UI can show whether the
  * comment is new or was already present.
  */
-export async function postVerdictComment({ issueKey, verdict } = {}) {
+export async function postVerdictComment({ issueKey, verdict, blastRadius = null } = {}) {
   if (!issueKey) return { posted: false, reason: 'No issue key available' };
 
   const key = `lf:verdict-comment:${verdict.runId || 'none'}:${verdict.band}:${verdict.score}`;
@@ -100,7 +123,7 @@ export async function postVerdictComment({ issueKey, verdict } = {}) {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body: buildVerdictDocument(verdict) }),
+      body: JSON.stringify({ body: buildVerdictDocument(verdict, { blastRadius }) }),
     }
   );
 

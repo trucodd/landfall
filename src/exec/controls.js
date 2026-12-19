@@ -21,6 +21,10 @@ export const DEFAULT_APPROVAL_POLICY = 'REQUESTER_ONLY';
 export const INDEPENDENT_POLICY = 'INDEPENDENT';
 export const RUBBER_STAMP_MS = 10 * 1000;
 
+// Opt-in escalation default. OFF keeps REQUESTER_ONLY, so solo testers are
+// never blocked by a separation-of-duties rule they did not ask for.
+export const ESCALATE_HIGH_BLAST_DEFAULT = false;
+
 /** True when a halt flag is active. Env takes precedence over KVS. */
 export function isHalted(envValue, kvsFlag) {
   const env = String(envValue ?? '').trim().toLowerCase();
@@ -88,4 +92,70 @@ export function computePlanHash(writes = []) {
 
 export function haltKey(installationId = 'default') {
   return `lf:halt:${installationId || 'default'}`;
+}
+
+/**
+ * KVS key for the opt-in HIGH blast-radius escalation setting. It lives next
+ * to the halt flag (same installation-scoped storage) and is read by
+ * get-plan / approve-plan / post-verdict.
+ */
+export function escalationKey(installationId = 'default') {
+  return `lf:escalate:${installationId || 'default'}`;
+}
+
+/**
+ * Normalise the stored escalation flag. KVS may hand back a boolean or a
+ * string depending on how the value was written; only a real opt-in counts.
+ */
+export function escalateFlag(value) {
+  if (value === true) return true;
+  return String(value ?? '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * Blast-radius facts from a context bundle: the tier plus the counts the
+ * verdict comment and the UI hint mention. Every section access is guarded so
+ * a bundle with no specs, blockers, goals or owners (sections.user) can never
+ * crash the caller.
+ *
+ * The tier rule mirrors the UI summary (mission-control blastRadiusInfo):
+ * HIGH when at least four combined items or any goal exists, MEDIUM from two,
+ * otherwise LOW.
+ */
+export function blastRadiusFacts(bundle) {
+  const section = (name) => (Array.isArray(bundle?.sections?.[name]) ? bundle.sections[name].length : 0);
+  const blockers = section('blockers');
+  const specs = section('specs');
+  const goals = section('goals');
+  // Owners come from the user section; missing owner data simply means the
+  // count is 0 and the note omits it.
+  const owners = section('user');
+  const total = blockers + specs + goals;
+  const tier = total >= 4 || goals > 0 ? 'HIGH' : total >= 2 ? 'MEDIUM' : 'LOW';
+  return { tier, blockers, specs, goals, owners };
+}
+
+/**
+ * Resolve the approval policy actually applied to a plan.
+ *
+ * Default behaviour is unchanged: the base policy (REQUESTER_ONLY unless an
+ * administrator opted into INDEPENDENT) is returned as-is. Only when the
+ * operator turned escalation ON *and* the blast radius is HIGH does a plan
+ * require an independent approver.
+ */
+export function resolveEffectivePolicy({
+  basePolicy,
+  blastRadiusTier,
+  escalateHighBlastRadius,
+} = {}) {
+  const base = approvalPolicy(basePolicy);
+  const tier = String(blastRadiusTier || '').toUpperCase();
+  if (escalateHighBlastRadius === true && tier === 'HIGH') {
+    return {
+      effectivePolicy: INDEPENDENT_POLICY,
+      escalated: true,
+      reason: 'HIGH blast radius escalated to independent approval',
+    };
+  }
+  return { effectivePolicy: base, escalated: false };
 }

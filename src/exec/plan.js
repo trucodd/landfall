@@ -22,7 +22,21 @@ export function pageIdFromAri(ari) {
 // `bbConfigured` defaults to false so a Jira-only install keeps the two
 // Bitbucket steps DEFERRED, exactly as before. The dispatcher passes true only
 // when an administrator has saved a working companion connection.
-export function buildExecutionPlan({ bundle, verdict, issueKey, pageId, repo, bbConfigured = false } = {}) {
+//
+// `bbRepo` is the repository saved in that companion connection. It is the
+// last fallback for the step 5/6 `target` so an executed Bitbucket step always
+// carries a readable `bitbucket:<workspace/repo>` target - the rollback stack
+// uses it to identify the step. A caller-supplied `repo` (or the environment
+// override) still wins.
+export function buildExecutionPlan({
+  bundle,
+  verdict,
+  issueKey,
+  pageId,
+  repo,
+  bbConfigured = false,
+  bbRepo = '',
+} = {}) {
   const bitbucketReady = bbConfigured === true;
   const key = issueKey || bundle?.issueKey || null;
   const specAri = bundle?.sections?.specs?.[0]?.id || null;
@@ -31,7 +45,7 @@ export function buildExecutionPlan({ bundle, verdict, issueKey, pageId, repo, bb
     ...(bundle?.sources || []).slice(0, 10),
     `verdict:${verdict?.band || 'NO_GO'}/${verdict?.score ?? 0}`,
   ];
-  const repository = repo || process.env.LANDFALL_BITBUCKET_REPO || null;
+  const repository = repo || process.env.LANDFALL_BITBUCKET_REPO || bbRepo || null;
 
   const steps = [
     {

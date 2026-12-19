@@ -55,3 +55,20 @@ test('the four site-scoped steps do not change with bbConfigured', () => {
   const after = buildExecutionPlan({ ...base(), bbConfigured: true }).writes.slice(0, 4);
   assert.deepEqual(after, before);
 });
+
+test('Bitbucket step targets fall back to the saved companion repo', () => {
+  const saved = buildExecutionPlan({ ...base(), bbConfigured: true, bbRepo: 'acme/widgets' });
+  const [branch, pr] = bitbucketSteps(saved);
+  // A readable target is what the rollback stack uses to keep the steps.
+  assert.equal(branch.target, 'bitbucket:acme/widgets');
+  assert.equal(pr.target, 'bitbucket:acme/widgets');
+
+  // An explicit repo argument still wins over the saved setting.
+  const explicit = buildExecutionPlan({
+    ...base(),
+    bbConfigured: true,
+    bbRepo: 'acme/widgets',
+    repo: 'other/repo',
+  });
+  assert.equal(bitbucketSteps(explicit)[0].target, 'bitbucket:other/repo');
+});
