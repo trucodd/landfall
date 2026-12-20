@@ -15,18 +15,20 @@
 import React, { useState } from 'react';
 import ForgeReconciler, {
   Box,
-  Button,
   DynamicTable,
+  EmptyState,
   Heading,
   Inline,
   Lozenge,
   SectionMessage,
+  Spinner,
   Stack,
   Text,
   xcss,
   useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { ActionButton, actionButtonElement } from '../shared/action-button';
 
 // Same card treatment as Mission Control so both surfaces feel like one product.
 const headerCardXcss = xcss({
@@ -80,6 +82,19 @@ export function SpecSync() {
 
   const [exportResult, setExportResult] = useState(null);
   const [preflightResult, setPreflightResult] = useState(null);
+  // Which action is in flight, or null. The clicked action shows the native
+  // LoadingButton spinner and the other one is disabled until it settles.
+  const [busyAction, setBusyAction] = useState(null);
+
+  const runAction = async (actionId, action) => {
+    if (busyAction !== null) return;
+    setBusyAction(actionId);
+    try {
+      await action();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   // "Export this run's ledger": input is empty, so the dispatcher resolves
   // the latest run id for the account.
@@ -125,17 +140,54 @@ export function SpecSync() {
             <Inline space="space.100" alignBlock="center" shouldWrap>
               <Heading size="medium">Spec Sync</Heading>
               <Lozenge appearance="information">{pageId ? `Page ${pageId}` : 'CONFLUENCE'}</Lozenge>
+              {/* Small busy indicator while an action is in flight. */}
+              {busyAction && <Spinner size="small" label="Action in progress" />}
             </Inline>
             <Text size="small" color="color.text.subtle">
               Export the latest ledger as evidence, or pre-flight the issues linked to this spec.
             </Text>
           </Stack>
           <Inline space="space.100" shouldWrap>
-            <Button onClick={runExport}>Export this run&apos;s ledger</Button>
-            <Button appearance="primary" onClick={runPreflight}>Pre-flight linked issues</Button>
+            <ActionButton
+              actionId="export"
+              busyAction={busyAction}
+              onClick={() => runAction('export', runExport)}
+            >
+              Export this run&apos;s ledger
+            </ActionButton>
+            <ActionButton
+              actionId="preflight"
+              busyAction={busyAction}
+              appearance="primary"
+              onClick={() => runAction('preflight', runPreflight)}
+            >
+              Pre-flight linked issues
+            </ActionButton>
           </Inline>
         </Inline>
       </Box>
+
+      {/* Nothing run yet: an empty state with the real actions, instead of a
+          blank page below the header. */}
+      {!exportResult && !preflightResult && (
+        <EmptyState
+          header="Nothing to show yet"
+          description="Export the latest audit ledger as evidence, or assemble the context for the issues linked to this spec page."
+          primaryAction={actionButtonElement({
+            actionId: 'preflight',
+            busyAction,
+            appearance: 'primary',
+            onClick: () => runAction('preflight', runPreflight),
+            children: 'Pre-flight linked issues',
+          })}
+          secondaryAction={actionButtonElement({
+            actionId: 'export',
+            busyAction,
+            onClick: () => runAction('export', runExport),
+            children: "Export this run's ledger",
+          })}
+        />
+      )}
 
       {exportResult && (
         <SectionMessage appearance={exportResult.ok === false ? 'error' : 'success'}>

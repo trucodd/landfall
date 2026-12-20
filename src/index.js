@@ -111,18 +111,37 @@ function policyForBundle(bundle, controls) {
 
 async function loadBundleForPreflight(input, payload, context) {
   const acct = accountIdFrom(payload, context);
-  const runId = input.runId || (acct ? parseKvs(await kvs.get(`lf:latestRun:${acct}`)) : null);
+  // The issue this invocation is actually about. Jira panel calls always
+  // carry it; chat/MCP calls may omit it.
+  const requestedIssueKey = input.issueKey || context?.extension?.issue?.key || null;
+  const explicitRunId = input.runId || null;
+  // `latestRun` is an account-wide pointer. On a fresh issue it can still
+  // reference an older - possibly purged - issue, so it is only a fallback.
+  const implicitLatestRunId = explicitRunId || !acct
+    ? null
+    : parseKvs(await kvs.get(`lf:latestRun:${acct}`));
+  const runId = explicitRunId || implicitLatestRunId;
   if (runId) {
     const stored = await kvs.get(`lf:bundle:${runId}`);
-    if (stored) return parseKvs(stored);
+    if (stored) {
+      const bundle = parseKvs(stored);
+      // Reuse an explicit run (the caller asked for it), or the latestRun
+      // snapshot only when it belongs to the requested issue. Without this
+      // guard a fresh issue would inherit another issue's bundle and post
+      // its verdict there. No issue requested (chat follow-up) keeps the
+      // old latestRun behaviour.
+      if (!implicitLatestRunId || !requestedIssueKey || bundle?.issueKey === requestedIssueKey) {
+        return bundle;
+      }
+    }
   }
-  // No snapshot yet: assemble one. This is a storage write only, not a
+  // No matching snapshot: assemble one. This is a storage write only, not a
   // product write, so the GET verb remains accurate [S70].
   return assembleBundle({
-    accountId: accountIdFrom(payload, context),
-    issueKey: input.issueKey || context?.extension?.issue?.key,
+    accountId: acct,
+    issueKey: requestedIssueKey,
     issueAri: input.issueAri,
-    runId: input.runId,
+    runId: explicitRunId,
   });
 }
 

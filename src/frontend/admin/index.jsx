@@ -13,7 +13,6 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box,
-  Button,
   Form,
   FormFooter,
   FormHeader,
@@ -23,12 +22,14 @@ import ForgeReconciler, {
   Label,
   Lozenge,
   SectionMessage,
+  Spinner,
   Stack,
   Text,
   Textfield,
   xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { ActionButton } from '../shared/action-button';
 
 const cardXcss = xcss({
   borderColor: 'color.border',
@@ -42,12 +43,17 @@ const cardXcss = xcss({
 function messageAppearance(status) {
   if (status?.kind === 'error') return 'error';
   if (status?.kind === 'success') return 'success';
-  return 'info';
+  // SectionMessage's neutral appearance is called "information" in UI Kit 2;
+  // "info" is not a valid value and silently falls back to default styling.
+  return 'information';
 }
 
 function LandfallAdminSettings() {
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  // Which admin action is in flight ('refresh' | 'save' | 'disconnect'), or
+  // null. The clicked action shows the native LoadingButton spinner and every
+  // other action is disabled until it settles.
+  const [busyAction, setBusyAction] = useState(null);
   const [config, setConfig] = useState(null);
 
   // These three fields are always seeded from the (secret-free) config. The
@@ -56,6 +62,18 @@ function LandfallAdminSettings() {
   const [repo, setRepo] = useState('');
   const [secret, setSecret] = useState('');
   const [status, setStatus] = useState(null);
+
+  // Run one admin action at a time. The id decides which button spins; the
+  // rest are disabled until the action settles, success or failure.
+  const runAction = async (actionId, action) => {
+    if (busyAction !== null) return;
+    setBusyAction(actionId);
+    try {
+      await action();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   // Apply a config response without ever reading a secret from it.
   function applyConfig(next) {
@@ -88,7 +106,6 @@ function LandfallAdminSettings() {
   }, []);
 
   const saveConfig = async () => {
-    setBusy(true);
     setStatus({ kind: 'info', text: 'Saving settings...' });
     try {
       const result = await invoke('landfall-dispatch', {
@@ -101,13 +118,10 @@ function LandfallAdminSettings() {
       setStatus({ kind: 'success', text: 'Bitbucket companion settings saved.' });
     } catch (error) {
       setStatus({ kind: 'error', text: `Could not save settings: ${error.message}` });
-    } finally {
-      setBusy(false);
     }
   };
 
   const disconnect = async () => {
-    setBusy(true);
     setStatus({ kind: 'info', text: 'Disconnecting...' });
     try {
       const result = await invoke('landfall-dispatch', {
@@ -118,8 +132,6 @@ function LandfallAdminSettings() {
       setStatus({ kind: 'success', text: 'Bitbucket companion disconnected.' });
     } catch (error) {
       setStatus({ kind: 'error', text: `Could not disconnect: ${error.message}` });
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -134,6 +146,8 @@ function LandfallAdminSettings() {
             <Lozenge appearance={connected ? 'success' : 'default'}>
               {connected ? 'Connected' : 'Not configured'}
             </Lozenge>
+            {/* Small busy indicator while an admin action is in flight. */}
+            {busyAction && <Spinner size="small" label="Action in progress" />}
           </Inline>
           <Text size="small" color="color.text.subtle">
             These settings apply to the whole site and are only visible to Jira administrators.
@@ -141,17 +155,25 @@ function LandfallAdminSettings() {
             never calls Bitbucket itself.
           </Text>
           <Inline space="space.100" shouldWrap>
-            <Button type="button" isDisabled={loading || busy} onClick={loadConfig}>
+            <ActionButton
+              actionId="refresh"
+              busyAction={busyAction}
+              type="button"
+              isDisabled={loading}
+              onClick={() => runAction('refresh', loadConfig)}
+            >
               Refresh
-            </Button>
-            <Button
+            </ActionButton>
+            <ActionButton
+              actionId="disconnect"
+              busyAction={busyAction}
               type="button"
               appearance="danger"
-              isDisabled={busy || !connected}
-              onClick={disconnect}
+              isDisabled={!connected}
+              onClick={() => runAction('disconnect', disconnect)}
             >
               Disconnect
-            </Button>
+            </ActionButton>
           </Inline>
         </Stack>
       </Box>
@@ -160,7 +182,7 @@ function LandfallAdminSettings() {
         {loading ? (
           <Text>Loading settings...</Text>
         ) : (
-          <Form onSubmit={saveConfig}>
+          <Form onSubmit={() => runAction('save', saveConfig)}>
             <FormHeader title="Connection details" />
             <FormSection>
               <Stack space="space.100">
@@ -202,9 +224,9 @@ function LandfallAdminSettings() {
               </Stack>
             </FormSection>
             <FormFooter>
-              <Button type="submit" appearance="primary" isDisabled={busy}>
+              <ActionButton actionId="save" busyAction={busyAction} type="submit" appearance="primary">
                 Save settings
-              </Button>
+              </ActionButton>
             </FormFooter>
           </Form>
         )}

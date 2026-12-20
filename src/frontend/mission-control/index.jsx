@@ -25,6 +25,7 @@ import ForgeReconciler, {
   Box,
   Button,
   DynamicTable,
+  EmptyState,
   Heading,
   Icon,
   Inline,
@@ -32,6 +33,7 @@ import ForgeReconciler, {
   Link,
   Lozenge,
   SectionMessage,
+  Spinner,
   Stack,
   Strong,
   Tab,
@@ -44,6 +46,8 @@ import ForgeReconciler, {
   useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+// Shared busy-aware action button, so every surface spins and gates the same way.
+import { ActionButton, actionButtonElement } from '../shared/action-button';
 
 // Deterministic ids used by the ledger self-test button in the Admin tab.
 const SELFTEST_RUN_ID = 'lfl-synthetic-1';
@@ -243,14 +247,20 @@ const FEEDBACK_APPEARANCE = {
 
 // The shared header feedback strip. Every tab reports through the same status
 // state, so a single strip at the top replaces the quiet line that used to sit
-// at the bottom of the panel.
-function FeedbackStrip({ kind, text }) {
+// at the bottom of the panel. While an action is in flight a small Spinner is
+// shown inside the strip, so the busy state is visible from every tab.
+function FeedbackStrip({ kind, text, isBusy }) {
   return (
     <SectionMessage appearance={FEEDBACK_APPEARANCE[kind] || 'information'}>
-      <Text>{text}</Text>
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        {isBusy && <Spinner size="small" label="Action in progress" />}
+        <Text>{text}</Text>
+      </Inline>
     </SectionMessage>
   );
 }
+
+
 
 export function MissionControl() {
   const productContext = useProductContext();
@@ -263,7 +273,16 @@ export function MissionControl() {
   // Existing call sites keep their one-line style: a message alone is neutral
   // info, and an optional second argument colours it.
   const setStatus = (text, kind = 'info') => setStatusState({ kind, text });
+  // Which action is in flight, or null when idle. One value keeps the whole
+  // panel in one of two modes: everything enabled, or exactly one action
+  // spinning while every other action is disabled.
+  const [busyAction, setBusyAction] = useState(null);
   const [bundle, setBundle] = useState(null);
+  // True when an action changed something the bundle snapshot was built from
+  // (a recorded canonical source, edited criteria, a linked spec). Kept
+  // separate from `bundle` so the existing summary stays on screen, while the
+  // next "Run safety check" knows to assemble fresh context first.
+  const [bundleStale, setBundleStale] = useState(false);
   const [verdict, setVerdict] = useState(null);
   const [posted, setPosted] = useState(null);
   const [plan, setPlan] = useState(null);
@@ -279,19 +298,12 @@ export function MissionControl() {
   const [integrity, setIntegrity] = useState(null);
   // Side-by-side apply/undo pairs for the current run (get-undo-lineage).
   const [undoLineage, setUndoLineage] = useState(null);
-  // True while a Verify integrity call is in flight; keeps the banner from
-  // flashing "new events" between the result arriving and the ledger refresh.
-  const [verifying, setVerifying] = useState(false);
   // Opt-in approval controls. OFF is the safe default: REQUESTER_ONLY stays
   // in force so a solo tester can approve their own plan.
   const [approvalControls, setApprovalControls] = useState({
     escalateHighBlastRadius: false,
     basePolicy: 'REQUESTER_ONLY',
   });
-  // True while a Toggle change is being persisted; disables the switch so two
-  // fast flips cannot race and leave the wrong value in KVS.
-  const [escalationBusy, setEscalationBusy] = useState(false);
-
   // --- New, view-only state for the flagship layout. -----------------------
   // Which tab is visible. Controlled so an action can reveal its own result.
   const [selectedTab, setSelectedTab] = useState(0);
@@ -302,6 +314,25 @@ export function MissionControl() {
   const [trust, setTrust] = useState(null);
 
   const runId = plan?.runId || verdict?.runId || bundle?.runId || null;
+
+  // True while any action runs; drives the header spinner and button gating.
+  const isBusy = busyAction !== null;
+  // The hash-chain check keeps its own name because the integrity banner reads
+  // better that way, but it is just one more busy action id.
+  const verifying = busyAction === 'verify';
+
+  // Run one async action at a time. The action id decides which button shows
+  // the native LoadingButton spinner; every other action is disabled until it
+  // settles, whether it succeeds or throws.
+  const runAction = async (actionId, action) => {
+    if (busyAction !== null) return;
+    setBusyAction(actionId);
+    try {
+      await action();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   // Read the stored approval controls once when the panel opens. A failure
   // keeps the OFF defaults instead of blocking the panel.
@@ -348,6 +379,7 @@ export function MissionControl() {
         input: { issueKey },
       });
       setBundle(result.bundle);
+      setBundleStale(false);
       setStatus(`Bundle captured for run ${result.bundle.runId}.`, 'success');
     } catch (error) {
       console.error('Landfall context assembly failed:', error.message);
@@ -358,9 +390,26 @@ export function MissionControl() {
   const runPreflight = async () => {
     setStatus('Running deterministic pre-flight...');
     try {
+      // A freshly opened issue panel has no bundle yet, while the account's
+      // `latestRun` pointer may still reference an older - possibly purged -
+      // issue. preflight-check would silently reuse that snapshot and post
+      // its verdict to the wrong issue (404: Issue does not exist). So if the
+      // loaded bundle is missing, stale, or belongs to a different issue,
+      // capture context for THIS issue first.
+      let activeBundle = bundle;
+      if (!activeBundle || bundleStale || (issueKey && activeBundle.issueKey !== issueKey)) {
+        setStatus(`Capturing context for ${issueKey || 'this issue'} before pre-flight...`);
+        const assembled = await invoke('landfall-dispatch', {
+          actionKey: 'assemble-context',
+          input: { issueKey },
+        });
+        activeBundle = assembled.bundle;
+        setBundle(activeBundle);
+        setBundleStale(false);
+      }
       const result = await invoke('landfall-dispatch', {
         actionKey: 'preflight-check',
-        input: bundle ? { runId: bundle.runId, issueKey } : { issueKey },
+        input: activeBundle ? { runId: activeBundle.runId, issueKey } : { issueKey },
       });
       setVerdict(result.verdict);
 
@@ -383,7 +432,11 @@ export function MissionControl() {
         `Pre-flight ${result.verdict.band} (${result.verdict.score}/100); ` +
         `comment ${comment.posted ? 'posted' : comment.replayed ? 'already present' : 'not posted'}; ` +
         `${drafted.plan.writes.length} writes planned.`,
-        result.verdict.band === 'GO' ? 'success' : 'warning'
+        // Red for NO_GO, amber for CONDITIONAL GO, green for GO: the strip
+        // colour matches the verdict banner the run reveals.
+        result.verdict.band === 'GO'
+          ? 'success'
+          : result.verdict.band === 'CONDITIONAL_GO' ? 'warning' : 'error'
       );
     } catch (error) {
       console.error('Landfall pre-flight failed:', error.message);
@@ -459,6 +512,20 @@ export function MissionControl() {
       setStatus(`Rollback run ${result.runId}: reversed ${result.reversed} write(s).`, 'success');
       // Refresh the lineage viewer immediately with the new rollback rows.
       await loadUndoLineage(runId, { quiet: true });
+      // The rollback also appends ROLLED_BACK rows to the ORIGINAL run's
+      // ledger (the compensation detail lives in the separate `${runId}-rb`
+      // run). Reload the timeline so it never keeps showing a pre-rollback
+      // snapshot until the user clicks "View ledger" again.
+      try {
+        const fresh = await invoke('landfall-dispatch', {
+          actionKey: 'get-ledger',
+          input: { runId },
+        });
+        setLedger(fresh);
+      } catch (error) {
+        // Non-fatal: the rollback banner above is the authoritative result.
+        console.error('Landfall ledger refresh after rollback failed:', error.message);
+      }
     } catch (error) {
       console.error('Landfall rollback failed:', error.message);
       setStatus(`Rollback error: ${error.message}`, 'error');
@@ -562,7 +629,6 @@ export function MissionControl() {
       return;
     }
     setStatus(`Verifying ledger integrity for ${runId}...`);
-    setVerifying(true);
     try {
       const result = await invoke('landfall-dispatch', {
         actionKey: 'verify-ledger-integrity',
@@ -591,8 +657,6 @@ export function MissionControl() {
         hashesByEventId: {},
       });
       setStatus(`Integrity error for ${runId}: ${error?.message || String(error)}`, 'error');
-    } finally {
-      setVerifying(false);
     }
   };
 
@@ -633,7 +697,6 @@ export function MissionControl() {
   // with the stored KVS value on success and reverted on failure.
   const persistEscalation = async (next) => {
     const previous = approvalControls.escalateHighBlastRadius;
-    setEscalationBusy(true);
     setApprovalControls((current) => ({ ...current, escalateHighBlastRadius: next }));
     setStatus(`Saving approval controls (HIGH blast-radius escalation ${next ? 'ON' : 'OFF'})...`);
     try {
@@ -654,18 +717,17 @@ export function MissionControl() {
       setApprovalControls((current) => ({ ...current, escalateHighBlastRadius: previous }));
       console.error('Landfall approval controls save failed:', error.message);
       setStatus(`Approval controls error: ${error.message}`, 'error');
-    } finally {
-      setEscalationBusy(false);
     }
   };
 
   // The Toggle reports a ChangeEvent; accept a plain boolean too so the
-  // handler stays correct if the runtime passes the value directly.
+  // handler stays correct if the runtime passes the value directly. The save
+  // runs through runAction so the switch is disabled while it persists.
   const toggleEscalation = (event) => {
     const next = typeof event === 'boolean'
       ? event
       : Boolean(event?.target?.checked ?? !approvalControls.escalateHighBlastRadius);
-    persistEscalation(next);
+    runAction('escalation', () => persistEscalation(next));
   };
 
   // Recovery actions wired to the engine's typed recovery kinds. Each one is
@@ -684,6 +746,9 @@ export function MissionControl() {
           actionKey: 'record-decision',
           input: { runId, issueKey, ari },
         });
+        // The conflict lives in the bundle snapshot, so the next safety check
+        // must assemble fresh context before it can clear "Two docs disagree".
+        setBundleStale(true);
         setStatus(result.replayed ? `Decision already recorded for ${ari}.` : `Canonical decision recorded for ${ari}. Re-run pre-flight.`, 'success');
       } else if (kind === 'APPLY_CRITERIA') {
         let criteria = Array.isArray(finding?.recovery?.payload?.draft) ? finding.recovery.payload.draft : [];
@@ -708,6 +773,7 @@ export function MissionControl() {
           actionKey: 'apply-criteria',
           input: { runId, issueKey, criteria },
         });
+        setBundleStale(true);
         setStatus(result.replayed
           ? 'Acceptance criteria already applied.'
           : `Applied ${result.count || criteria.length} acceptance criteria (drafted). Re-run pre-flight.`, result.replayed ? 'info' : 'success');
@@ -723,6 +789,7 @@ export function MissionControl() {
           actionKey: 'link-spec',
           input: { runId, issueKey, pageId, title: spec?.title || undefined },
         });
+        setBundleStale(true);
         setStatus(result.replayed ? `Spec page ${pageId} already linked.` : `Spec page ${pageId} linked. Re-run pre-flight.`, result.replayed ? 'info' : 'success');
       } else {
         setStatus(`No automatic recovery action for ${kind || 'this finding'}.`);
@@ -764,8 +831,14 @@ export function MissionControl() {
   };
 
   // Build the "Action" cell for one finding. Each recovery kind gets either a
-  // clickable button (where the app has a real action) or short guidance.
-  const recoveryContent = (item) => {
+  // clickable button (where the app has a real action) or short guidance. The
+  // row index makes each button's busy id unique, so only the clicked recovery
+  // shows the spinner (several findings can be on screen at once).
+  //
+  // Table cells are serialised as props, so they must contain only UI Kit host
+  // elements: actionButtonElement returns the Button/LoadingButton element
+  // directly instead of a custom component.
+  const recoveryContent = (item, index) => {
     const kind = item?.recovery?.kind;
     if (kind === 'RESOLVE_CONFLICT') {
       const aris = (Array.isArray(item.evidence) && item.evidence.length > 0)
@@ -774,21 +847,38 @@ export function MissionControl() {
       if (aris.length > 0) {
         return (
           <Inline space="space.100" shouldWrap>
-            {aris.map((ari) => (
-              <Button key={String(ari)} onClick={() => applyRecovery(item, String(ari))}>
-                {`Use ${specTitleForAri(ari)}`}
-              </Button>
-            ))}
+            {aris.map((ari, ariIndex) => actionButtonElement({
+              key: String(ari),
+              actionId: `recovery-${index}-${ariIndex}`,
+              busyAction,
+              onClick: () => runAction(`recovery-${index}-${ariIndex}`, () => applyRecovery(item, String(ari))),
+              children: `Use ${specTitleForAri(ari)}`,
+            }))}
           </Inline>
         );
       }
-      return <Button onClick={() => applyRecovery(item)}>Choose canonical source</Button>;
+      return actionButtonElement({
+        actionId: `recovery-${index}`,
+        busyAction,
+        onClick: () => runAction(`recovery-${index}`, () => applyRecovery(item)),
+        children: 'Choose canonical source',
+      });
     }
     if (kind === 'APPLY_CRITERIA') {
-      return <Button onClick={() => applyRecovery(item)}>Draft &amp; add</Button>;
+      return actionButtonElement({
+        actionId: `recovery-${index}`,
+        busyAction,
+        onClick: () => runAction(`recovery-${index}`, () => applyRecovery(item)),
+        children: 'Draft & add',
+      });
     }
     if (kind === 'LINK_SPEC') {
-      return <Button onClick={() => applyRecovery(item)}>Link spec</Button>;
+      return actionButtonElement({
+        actionId: `recovery-${index}`,
+        busyAction,
+        onClick: () => runAction(`recovery-${index}`, () => applyRecovery(item)),
+        children: 'Link spec',
+      });
     }
     if (kind === 'RESOLVE_BLOCKER') {
       return (
@@ -871,22 +961,34 @@ export function MissionControl() {
   // pageUrl is present on both a fresh export and an idempotent replay (the
   // backend persists it in the idempotency record); rootHash is only present
   // when the backend returned it.
+  // Export result, shared by the Preview and Timeline tabs. A failure gets its
+  // own red banner with the backend detail, instead of the success sentence
+  // claiming a page that was never created.
   const exportStatusMessage = exportResult ? (
-    <SectionMessage appearance={exportResult.ok === false ? 'error' : 'success'}>
-      <Text>
-        {`Evidence ${exportResult.replayed ? 'already exported' : 'exported'} for ${exportResult.runId || runId}. Page: ${exportResult.pageId || 'unknown'}.`}
-      </Text>
-      {exportResult.pageUrl && (
+    exportResult.ok === false ? (
+      <SectionMessage appearance="error" title="Export failed">
         <Text>
-          <Link href={exportResult.pageUrl} openNewTab>Open audit page in Confluence</Link>
+          {`Run ${exportResult.runId || runId || 'unknown'}: ${exportResult.detail || exportResult.error || 'unknown error'}.`}
         </Text>
-      )}
-      {exportResult.rootHash && (
-        <Text size="small" color="color.text.subtle">
-          {`Root hash: ${String(exportResult.rootHash).slice(0, 12)}…`}
-        </Text>
-      )}
-    </SectionMessage>
+      </SectionMessage>
+    ) : (
+      <SectionMessage
+        appearance="success"
+        title={exportResult.replayed ? 'Audit page already exported' : 'Audit page exported'}
+      >
+        <Text>{`Run ${exportResult.runId || runId}: Confluence page ${exportResult.pageId || 'unknown'}.`}</Text>
+        {exportResult.pageUrl && (
+          <Text>
+            <Link href={exportResult.pageUrl} openNewTab>Open audit page in Confluence</Link>
+          </Text>
+        )}
+        {exportResult.rootHash && (
+          <Text size="small" color="color.text.subtle">
+            {`Root hash: ${String(exportResult.rootHash).slice(0, 12)}…`}
+          </Text>
+        )}
+      </SectionMessage>
+    )
   ) : null;
 
   // ---- table builders (pure render helpers) ----
@@ -905,7 +1007,7 @@ export function MissionControl() {
           </Text>
         </Stack>
       )),
-      cell('action', recoveryContent(item)),
+      cell('action', recoveryContent(item, index)),
     ]);
   });
 
@@ -964,7 +1066,13 @@ export function MissionControl() {
     ]),
     row('state', [
       cell('field', <Strong>State</Strong>),
-      cell('value', approval?.state || 'not signed'),
+      // A signed grant reads as a green APPROVED lozenge; any other recorded
+      // state stays visible in red rather than being hidden.
+      cell('value', approval?.state === 'approved'
+        ? <Lozenge appearance="success">APPROVED</Lozenge>
+        : approval?.state
+          ? <Lozenge appearance="removed">{String(approval.state).toUpperCase()}</Lozenge>
+          : 'not signed'),
     ]),
   ];
 
@@ -1111,15 +1219,29 @@ export function MissionControl() {
             </Stack>
             {/* Right side: secondary action first, then the blue primary action. */}
             <Inline space="space.100" alignBlock="center">
-              <Button onClick={assembleContext}>Refresh context</Button>
-              <Button appearance="primary" onClick={runPreflight}>Run safety check</Button>
+              <ActionButton
+                actionId="assemble"
+                busyAction={busyAction}
+                onClick={() => runAction('assemble', assembleContext)}
+              >
+                Refresh context
+              </ActionButton>
+              <ActionButton
+                actionId="preflight"
+                busyAction={busyAction}
+                appearance="primary"
+                onClick={() => runAction('preflight', runPreflight)}
+              >
+                Run safety check
+              </ActionButton>
             </Inline>
           </Inline>
 
           {/* Shared feedback strip: the quiet status line that used to sit below
-              the tabs now lives here, so every tab sees the latest action result
-              and each message is coloured by its severity. */}
-          <FeedbackStrip kind={status.kind} text={status.text} />
+              the tabs now lives here, so every tab sees the latest action result,
+              each message is coloured by its severity, and a small Spinner shows
+              while an action is in flight. */}
+          <FeedbackStrip kind={status.kind} text={status.text} isBusy={isBusy} />
         </Stack>
       </Box>
 
@@ -1141,12 +1263,19 @@ export function MissionControl() {
         <TabPanel>
           <Stack space="space.200" grow="fill">
             {!verdict ? (
-              <SectionMessage appearance="info" title="Safety check">
-                <Text>
-                  Run “Run safety check” to evaluate this issue against the delivery policy.
-                  The result lists every blocking check and its recovery action.
-                </Text>
-              </SectionMessage>
+              // No verdict yet: an empty state with the real first action,
+              // instead of a passive info paragraph.
+              <EmptyState
+                header="Nothing checked yet"
+                description="Run the safety check to evaluate this issue against the delivery policy. Context for this issue is captured automatically first if it isn't loaded yet."
+                primaryAction={actionButtonElement({
+                  actionId: 'preflight',
+                  busyAction,
+                  appearance: 'primary',
+                  onClick: () => runAction('preflight', runPreflight),
+                  children: 'Run safety check',
+                })}
+              />
             ) : (
               <Stack space="space.200">
                 {verdict.band === 'NO_GO' && (
@@ -1177,9 +1306,20 @@ export function MissionControl() {
                   />
                 )}
 
-                <Text size="small" color="color.text.subtle">
-                  {`Sources cited: ${sourceCount} item(s) · Issue comment: ${posted?.posted ? 'posted' : posted?.replayed ? 'already present' : 'not posted'}`}
-                </Text>
+                {/* The verdict comment is idempotent, so "posted" and the
+                    "replayed" (already present) case get distinct lozenges. */}
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Text size="small" color="color.text.subtle">
+                    {`Sources cited: ${sourceCount} item(s)`}
+                  </Text>
+                  {posted?.posted ? (
+                    <Lozenge appearance="success">COMMENT POSTED</Lozenge>
+                  ) : posted?.replayed ? (
+                    <Lozenge appearance="moved">COMMENT REPLAYED</Lozenge>
+                  ) : (
+                    <Lozenge appearance="default">COMMENT NOT POSTED</Lozenge>
+                  )}
+                </Inline>
 
                 {/* Collapsed technical detail, like the reference design. */}
                 <Button appearance="link" onClick={() => setShowTechnical(!showTechnical)}>
@@ -1215,9 +1355,14 @@ export function MissionControl() {
             )}
 
             {bundle && (
-              <Text size="small" color="color.text.subtle">
-                {`Context captured ${bundle.capturedAt} for ${bundle.issueKey || 'this issue'} (run ${bundle.runId}).`}
-              </Text>
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Text size="small" color="color.text.subtle">
+                  {`Context captured ${bundle.capturedAt} for ${bundle.issueKey || 'this issue'} (run ${bundle.runId}).`}
+                </Text>
+                {/* The snapshot is kept for reference, but the next safety
+                    check will re-assemble context before running. */}
+                {bundleStale && <Lozenge appearance="moved">CONTEXT STALE</Lozenge>}
+              </Inline>
             )}
             {blastRadius && (
               <Inline space="space.100" alignBlock="center" shouldWrap>
@@ -1258,9 +1403,19 @@ export function MissionControl() {
         <TabPanel>
           <Stack space="space.200" grow="fill">
             {!plan ? (
-              <SectionMessage appearance="info" title={'Preview & approve'}>
-                <Text>Run the safety check first to draft an approval plan.</Text>
-              </SectionMessage>
+              // No plan yet: an empty state with the real action that creates
+              // one, instead of a passive info paragraph.
+              <EmptyState
+                header="No plan to preview"
+                description="Run the safety check first. It drafts the exact list of changes, the approval card and the controls that gate execution."
+                primaryAction={actionButtonElement({
+                  actionId: 'preflight',
+                  busyAction,
+                  appearance: 'primary',
+                  onClick: () => runAction('preflight', runPreflight),
+                  children: 'Run safety check',
+                })}
+              />
             ) : (
               <Stack space="space.200">
                 {verdict?.band === 'NO_GO' && (
@@ -1308,14 +1463,43 @@ export function MissionControl() {
                   </Stack>
                 </Box>
 
-                {/* Horizontal action row instead of full-width stacked buttons. */}
+                {/* Horizontal action row instead of full-width stacked buttons.
+                    The existing gates (canApprove / canApply / canUndo) are kept;
+                    on top of them the busy lock disables every action while one
+                    runs and turns the clicked one into a LoadingButton. */}
                 <Inline space="space.100" shouldWrap>
-                  <Button appearance="primary" isDisabled={!canApprove} onClick={approvePlan}>
+                  <ActionButton
+                    actionId="approve"
+                    busyAction={busyAction}
+                    appearance="primary"
+                    isDisabled={!canApprove}
+                    onClick={() => runAction('approve', approvePlan)}
+                  >
                     {approval?.state === 'approved' ? 'Re-approve plan' : 'Approve plan'}
-                  </Button>
-                  <Button isDisabled={!canApply} onClick={executePlan}>Apply {executableCount} changes</Button>
-                  <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
-                  <Button onClick={exportEvidence}>Export audit page</Button>
+                  </ActionButton>
+                  <ActionButton
+                    actionId="apply"
+                    busyAction={busyAction}
+                    isDisabled={!canApply}
+                    onClick={() => runAction('apply', executePlan)}
+                  >
+                    Apply {executableCount} changes
+                  </ActionButton>
+                  <ActionButton
+                    actionId="undo-preview"
+                    busyAction={busyAction}
+                    isDisabled={!canUndo}
+                    onClick={() => runAction('undo-preview', runRollback)}
+                  >
+                    Undo all {executableCount} changes
+                  </ActionButton>
+                  <ActionButton
+                    actionId="export-preview"
+                    busyAction={busyAction}
+                    onClick={() => runAction('export-preview', exportEvidence)}
+                  >
+                    Export audit page
+                  </ActionButton>
                 </Inline>
 
                 <Text size="small" color="color.text.subtle">
@@ -1323,16 +1507,32 @@ export function MissionControl() {
                 </Text>
 
                 {execution && (
-                  <SectionMessage appearance={execution.ok ? 'success' : 'warning'}>
-                    <Text>
-                      {`Execution ${execution.state}${execution.failedStep ? ` at ${execution.failedStep}` : ''}${execution.reason ? `: ${execution.reason}` : ''}`}
-                    </Text>
+                  <SectionMessage
+                    appearance={execution.ok ? 'success' : 'warning'}
+                    title={execution.ok ? 'Execution complete' : 'Execution partially completed'}
+                  >
+                    <Inline space="space.100" alignBlock="center" shouldWrap>
+                      <Lozenge appearance={execution.ok ? 'success' : 'moved'}>
+                        {execution.ok ? 'APPLIED' : 'PARTIAL'}
+                      </Lozenge>
+                      <Text>
+                        {`${execution.state}${execution.failedStep ? ` at ${execution.failedStep}` : ''}${execution.reason ? `: ${execution.reason}` : ''}`}
+                      </Text>
+                    </Inline>
                     <Text size="small">{(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}</Text>
                   </SectionMessage>
                 )}
                 {rollback && (
-                  <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
-                    <Text>{`Rollback run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
+                  <SectionMessage
+                    appearance={rollback.ok ? 'success' : 'warning'}
+                    title={rollback.ok ? 'Rollback complete' : 'Rollback partially completed'}
+                  >
+                    <Inline space="space.100" alignBlock="center" shouldWrap>
+                      <Lozenge appearance={rollback.ok ? 'success' : 'moved'}>
+                        {rollback.ok ? 'REVERSED' : 'PARTIAL'}
+                      </Lozenge>
+                      <Text>{`Run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
+                    </Inline>
                   </SectionMessage>
                 )}
                 {exportStatusMessage}
@@ -1352,11 +1552,42 @@ export function MissionControl() {
             </Inline>
 
             <Inline space="space.100" shouldWrap>
-              <Button onClick={viewLedger}>View ledger</Button>
-              <Button onClick={verifyIntegrity}>Verify integrity</Button>
-              <Button onClick={() => loadUndoLineage()}>View rollback lineage</Button>
-              <Button onClick={exportEvidence}>Export audit page</Button>
-              <Button isDisabled={!canUndo} onClick={runRollback}>Undo all {executableCount} changes</Button>
+              <ActionButton
+                actionId="ledger"
+                busyAction={busyAction}
+                onClick={() => runAction('ledger', viewLedger)}
+              >
+                View ledger
+              </ActionButton>
+              <ActionButton
+                actionId="verify"
+                busyAction={busyAction}
+                onClick={() => runAction('verify', verifyIntegrity)}
+              >
+                Verify integrity
+              </ActionButton>
+              <ActionButton
+                actionId="lineage"
+                busyAction={busyAction}
+                onClick={() => runAction('lineage', () => loadUndoLineage())}
+              >
+                View rollback lineage
+              </ActionButton>
+              <ActionButton
+                actionId="export-timeline"
+                busyAction={busyAction}
+                onClick={() => runAction('export-timeline', exportEvidence)}
+              >
+                Export audit page
+              </ActionButton>
+              <ActionButton
+                actionId="undo-timeline"
+                busyAction={busyAction}
+                isDisabled={!canUndo}
+                onClick={() => runAction('undo-timeline', runRollback)}
+              >
+                Undo all {executableCount} changes
+              </ActionButton>
             </Inline>
 
             {/* Hash-chain result, directly below the button bar. Success shows
@@ -1369,14 +1600,27 @@ export function MissionControl() {
                 flashes for a split second. */}
             {(verifying || integrity || ledgerLoaded) && (
               verifying ? (
-                <SectionMessage appearance="info" title="Verifying hash chain…">
+                <SectionMessage appearance="information" title="Verifying hash chain…">
                   <Text size="small">Checking every ledger event against its SHA-256 chain.</Text>
                 </SectionMessage>
               ) : integrityStale ? (
                 // The ledger grew since the last check: the green banner would
-                // be misleading, so ask for one more click instead.
-                <SectionMessage appearance="info" title="New events recorded">
-                  <Text size="small">Click Verify integrity to re-verify the hash chain.</Text>
+                // be misleading, so this is an amber "stale data" prompt with
+                // the re-verify action inline instead of a passive hint.
+                <SectionMessage appearance="warning" title="New events recorded">
+                  <Text size="small">
+                    The ledger grew since the last verification, so the green result is stale.
+                  </Text>
+                  <Inline space="space.100">
+                    <ActionButton
+                      actionId="verify"
+                      busyAction={busyAction}
+                      appearance="link"
+                      onClick={() => runAction('verify', verifyIntegrity)}
+                    >
+                      Verify again
+                    </ActionButton>
+                  </Inline>
                 </SectionMessage>
               ) : integrity ? (
                 integrity.verified ? (
@@ -1400,8 +1644,18 @@ export function MissionControl() {
                   </SectionMessage>
                 )
               ) : (
-                <SectionMessage appearance="info" title="Ledger loaded">
-                  <Text size="small">Click Verify integrity to check the SHA-256 hash chain.</Text>
+                <SectionMessage appearance="information" title="Ledger loaded">
+                  <Text size="small">The ledger is loaded but has not been verified yet.</Text>
+                  <Inline space="space.100">
+                    <ActionButton
+                      actionId="verify"
+                      busyAction={busyAction}
+                      appearance="link"
+                      onClick={() => runAction('verify', verifyIntegrity)}
+                    >
+                      Verify integrity
+                    </ActionButton>
+                  </Inline>
                 </SectionMessage>
               )
             )}
@@ -1424,9 +1678,19 @@ export function MissionControl() {
                 rows={timelineRows}
               />
             ) : (
-              <SectionMessage appearance="info">
-                <Text>Load the ledger to see the ordered, append-only audit trail for this run.</Text>
-              </SectionMessage>
+              // No ledger yet: an empty state that offers the action which
+              // loads it, instead of a passive info paragraph.
+              <EmptyState
+                header="No ledger loaded"
+                description="Load the ledger to see the ordered, append-only audit trail for this run, verify its hash chain, or export the audit page."
+                primaryAction={actionButtonElement({
+                  actionId: 'ledger',
+                  busyAction,
+                  appearance: 'primary',
+                  onClick: () => runAction('ledger', viewLedger),
+                  children: 'View ledger',
+                })}
+              />
             )}
 
             {/* Side-by-side undo lineage: rendered once loaded (button click,
@@ -1459,23 +1723,45 @@ export function MissionControl() {
             <Button appearance="link" onClick={() => setShowRawLedger(!showRawLedger)}>
               {showRawLedger ? 'Hide raw technical ARIs & ledger payloads' : 'Show raw technical ARIs & ledger payloads'}
             </Button>
-            {showRawLedger && ledgerRows.length > 0 && (
-              <DynamicTable
-                head={{
-                  cells: [
-                    { key: 'seq', content: 'Seq' },
-                    { key: 'event_type', content: 'Event type' },
-                    { key: 'outcome', content: 'Outcome' },
-                    { key: 'duration_ms', content: 'Duration ms' },
-                    { key: 'created_at', content: 'Created at' },
-                  ],
-                }}
-                rows={ledgerRows}
-              />
+            {showRawLedger && (
+              ledgerRows.length > 0 ? (
+                <DynamicTable
+                  head={{
+                    cells: [
+                      { key: 'seq', content: 'Seq' },
+                      { key: 'event_type', content: 'Event type' },
+                      { key: 'outcome', content: 'Outcome' },
+                      { key: 'duration_ms', content: 'Duration ms' },
+                      { key: 'created_at', content: 'Created at' },
+                    ],
+                  }}
+                  rows={ledgerRows}
+                />
+              ) : (
+                // The disclosure is open but there is nothing raw to show yet.
+                <EmptyState
+                  header="No raw ledger rows"
+                  description="Load the ledger to inspect raw event payloads and ARIs."
+                  primaryAction={actionButtonElement({
+                    actionId: 'ledger',
+                    busyAction,
+                    onClick: () => runAction('ledger', viewLedger),
+                    children: 'View ledger',
+                  })}
+                />
+              )
             )}
             {rollback && (
-              <SectionMessage appearance={rollback.ok ? 'success' : 'warning'}>
-                <Text>{`Rollback run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
+              <SectionMessage
+                appearance={rollback.ok ? 'success' : 'warning'}
+                title={rollback.ok ? 'Rollback complete' : 'Rollback partially completed'}
+              >
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Lozenge appearance={rollback.ok ? 'success' : 'moved'}>
+                    {rollback.ok ? 'REVERSED' : 'PARTIAL'}
+                  </Lozenge>
+                  <Text>{`Run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
+                </Inline>
               </SectionMessage>
             )}
           </Stack>
@@ -1499,10 +1785,21 @@ export function MissionControl() {
                   Immediately stops all planned executions across this site without erasing audit history.
                 </Text>
                 <Inline space="space.100" shouldWrap>
-                  <Button appearance="danger" onClick={toggleHalt}>
+                  <ActionButton
+                    actionId="halt"
+                    busyAction={busyAction}
+                    appearance="danger"
+                    onClick={() => runAction('halt', toggleHalt)}
+                  >
                     {halted ? 'Resume Landfall' : 'Halt Landfall'}
-                  </Button>
-                  <Button onClick={refreshHaltStatus}>Refresh status</Button>
+                  </ActionButton>
+                  <ActionButton
+                    actionId="halt-refresh"
+                    busyAction={busyAction}
+                    onClick={() => runAction('halt-refresh', refreshHaltStatus)}
+                  >
+                    Refresh status
+                  </ActionButton>
                 </Inline>
               </Stack>
             </Box>
@@ -1530,7 +1827,7 @@ export function MissionControl() {
                     id="lf-escalate-high-blast"
                     name="escalateHighBlastRadius"
                     isChecked={approvalControls.escalateHighBlastRadius}
-                    isDisabled={escalationBusy}
+                    isDisabled={isBusy}
                     onChange={toggleEscalation}
                   />
                   <Label labelFor="lf-escalate-high-blast">
@@ -1555,11 +1852,36 @@ export function MissionControl() {
                     <Text size="small" color="color.text.subtle">No trust summary loaded.</Text>
                   )}
                 </Inline>
-                <Button appearance="link" onClick={refreshTrustStatus}>Refresh trust level</Button>
+                <ActionButton
+                  actionId="trust"
+                  busyAction={busyAction}
+                  appearance="link"
+                  onClick={() => runAction('trust', refreshTrustStatus)}
+                >
+                  Refresh trust level
+                </ActionButton>
                 <Inline space="space.100" shouldWrap>
-                  <Button onClick={seedDemoData}>Seed demo data</Button>
-                  <Button onClick={purgeDemoData}>Purge demo data</Button>
-                  <Button onClick={runLedgerSelfTest}>Run ledger self-test</Button>
+                  <ActionButton
+                    actionId="seed"
+                    busyAction={busyAction}
+                    onClick={() => runAction('seed', seedDemoData)}
+                  >
+                    Seed demo data
+                  </ActionButton>
+                  <ActionButton
+                    actionId="purge"
+                    busyAction={busyAction}
+                    onClick={() => runAction('purge', purgeDemoData)}
+                  >
+                    Purge demo data
+                  </ActionButton>
+                  <ActionButton
+                    actionId="selftest"
+                    busyAction={busyAction}
+                    onClick={() => runAction('selftest', runLedgerSelfTest)}
+                  >
+                    Run ledger self-test
+                  </ActionButton>
                 </Inline>
               </Stack>
             </Box>
