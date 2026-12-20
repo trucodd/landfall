@@ -26,6 +26,7 @@ import ForgeReconciler, {
   Button,
   DynamicTable,
   Heading,
+  Icon,
   Inline,
   Label,
   Link,
@@ -229,12 +230,39 @@ function trustCaption(trust) {
   return 'Eligible for Guided Autonomy (5+ clean runs, 0 rollbacks)';
 }
 
+// Map feedback kinds to the four SectionMessage appearances: neutral info,
+// green success, amber warning and red error. SectionMessage is the UI Kit
+// component that renders the coloured strip (icon plus tinted background), and
+// it handles dark mode and screen-reader labelling for us.
+const FEEDBACK_APPEARANCE = {
+  info: 'information',
+  success: 'success',
+  warning: 'warning',
+  error: 'error',
+};
+
+// The shared header feedback strip. Every tab reports through the same status
+// state, so a single strip at the top replaces the quiet line that used to sit
+// at the bottom of the panel.
+function FeedbackStrip({ kind, text }) {
+  return (
+    <SectionMessage appearance={FEEDBACK_APPEARANCE[kind] || 'information'}>
+      <Text>{text}</Text>
+    </SectionMessage>
+  );
+}
+
 export function MissionControl() {
   const productContext = useProductContext();
   const issueKey = productContext?.extension?.issue?.key || null;
 
   // --- State: all pre-existing values are kept exactly as before. ----------
-  const [status, setStatus] = useState('Ready.');
+  // Feedback shown in the shared header strip. `kind` picks the strip colour:
+  // info (neutral), success (green), warning (amber) or error (red).
+  const [status, setStatusState] = useState({ kind: 'info', text: 'Ready.' });
+  // Existing call sites keep their one-line style: a message alone is neutral
+  // info, and an optional second argument colours it.
+  const setStatus = (text, kind = 'info') => setStatusState({ kind, text });
   const [bundle, setBundle] = useState(null);
   const [verdict, setVerdict] = useState(null);
   const [posted, setPosted] = useState(null);
@@ -305,10 +333,10 @@ export function MissionControl() {
         input: { runId: SELFTEST_RUN_ID, issueAri: SELFTEST_ISSUE_ARI },
       });
       console.log('Landfall ledger self-test:', result);
-      setStatus(`Self-test OK: ${JSON.stringify(result)}`);
+      setStatus(`Self-test OK: ${JSON.stringify(result)}`, 'success');
     } catch (error) {
       console.error('Landfall ledger self-test failed:', error.message);
-      setStatus(`Self-test error: ${error.message}`);
+      setStatus(`Self-test error: ${error.message}`, 'error');
     }
   };
 
@@ -320,10 +348,10 @@ export function MissionControl() {
         input: { issueKey },
       });
       setBundle(result.bundle);
-      setStatus(`Bundle captured for run ${result.bundle.runId}.`);
+      setStatus(`Bundle captured for run ${result.bundle.runId}.`, 'success');
     } catch (error) {
       console.error('Landfall context assembly failed:', error.message);
-      setStatus(`Assembly error: ${error.message}`);
+      setStatus(`Assembly error: ${error.message}`, 'error');
     }
   };
 
@@ -354,11 +382,12 @@ export function MissionControl() {
       setStatus(
         `Pre-flight ${result.verdict.band} (${result.verdict.score}/100); ` +
         `comment ${comment.posted ? 'posted' : comment.replayed ? 'already present' : 'not posted'}; ` +
-        `${drafted.plan.writes.length} writes planned.`
+        `${drafted.plan.writes.length} writes planned.`,
+        result.verdict.band === 'GO' ? 'success' : 'warning'
       );
     } catch (error) {
       console.error('Landfall pre-flight failed:', error.message);
-      setStatus(`Pre-flight error: ${error.message}`);
+      setStatus(`Pre-flight error: ${error.message}`, 'error');
     }
   };
 
@@ -370,10 +399,10 @@ export function MissionControl() {
         input: { runId },
       });
       setApproval(result.approval);
-      setStatus(`Approval ${result.approval.state}; expires ${result.approval.control.expiresAt}.`);
+      setStatus(`Approval ${result.approval.state}; expires ${result.approval.control.expiresAt}.`, 'success');
     } catch (error) {
       console.error('Landfall approval failed:', error.message);
-      setStatus(`Approval error: ${error.message}`);
+      setStatus(`Approval error: ${error.message}`, 'error');
     }
   };
 
@@ -386,10 +415,10 @@ export function MissionControl() {
       });
       setExecution(result);
       const reason = result.reason ? ` (${result.reason})` : '';
-      setStatus(`Execution ${result.state}${result.failedStep ? ` at ${result.failedStep}` : ''}${reason}: ${(result.results || []).map((step) => step.state).join(', ')}.`);
+      setStatus(`Execution ${result.state}${result.failedStep ? ` at ${result.failedStep}` : ''}${reason}: ${(result.results || []).map((step) => step.state).join(', ')}.`, result.ok ? 'success' : 'warning');
     } catch (error) {
       console.error('Landfall execution failed:', error.message);
-      setStatus(`Execution error: ${error.message}`);
+      setStatus(`Execution error: ${error.message}`, 'error');
     }
   };
 
@@ -397,7 +426,7 @@ export function MissionControl() {
   // after a rollback completes; quiet mode keeps the rollback status line.
   const loadUndoLineage = async (targetRunId = runId, { quiet = false } = {}) => {
     if (!targetRunId) {
-      if (!quiet) setStatus('No run id yet; run pre-flight first.');
+      if (!quiet) setStatus('No run id yet; run pre-flight first.', 'warning');
       return;
     }
     if (!quiet) setStatus(`Loading undo lineage for ${targetRunId}...`);
@@ -410,12 +439,12 @@ export function MissionControl() {
       if (!quiet) {
         setStatus(result?.hasRollback
           ? `Undo lineage: ${result.totalReversed}/${result.totalApplied} change(s) reversed.`
-          : 'Undo lineage loaded; no rollback run yet.');
+          : 'Undo lineage loaded; no rollback run yet.', result?.hasRollback ? 'success' : 'info');
       }
       setSelectedTab(2);
     } catch (error) {
       console.error('Landfall undo lineage load failed:', error);
-      if (!quiet) setStatus(`Undo lineage error: ${error?.message || String(error)}`);
+      if (!quiet) setStatus(`Undo lineage error: ${error?.message || String(error)}`, 'error');
     }
   };
 
@@ -427,12 +456,12 @@ export function MissionControl() {
         input: { runId },
       });
       setRollback(result);
-      setStatus(`Rollback run ${result.runId}: reversed ${result.reversed} write(s).`);
+      setStatus(`Rollback run ${result.runId}: reversed ${result.reversed} write(s).`, 'success');
       // Refresh the lineage viewer immediately with the new rollback rows.
       await loadUndoLineage(runId, { quiet: true });
     } catch (error) {
       console.error('Landfall rollback failed:', error.message);
-      setStatus(`Rollback error: ${error.message}`);
+      setStatus(`Rollback error: ${error.message}`, 'error');
     }
   };
 
@@ -446,10 +475,10 @@ export function MissionControl() {
       console.log('Landfall demo seed:', result);
       setStatus(result.seeded
         ? `Seeded ${result.issues?.length || 0} issue(s), ${result.pages?.length || 0} page(s) and ${result.linksCreated ?? (result.links || []).filter((link) => link.ok).length} remote link(s); main issue ${result.issues?.[0]?.key || '(created)'}.${result.partial ? ` Errors: ${(result.errors || []).join('; ')}` : ''}`
-        : `Seed: ${result.reason || 'no change'}.`);
+        : `Seed: ${result.reason || 'no change'}.`, result.seeded ? 'success' : 'info');
     } catch (error) {
       console.error('Landfall demo seed failed:', error.message);
-      setStatus(`Seed error: ${error.message}`);
+      setStatus(`Seed error: ${error.message}`, 'error');
     }
   };
 
@@ -463,16 +492,16 @@ export function MissionControl() {
       console.log('Landfall demo purge:', result);
       setStatus(result.purged
         ? `Purged ${result.removed || 0} issue(s), removed ${(result.results?.links || []).filter((link) => link.ok).length} remote link(s) and noted ${result.pagesNoted || 0} page(s).`
-        : `Purge: ${result.reason || `${result.remaining || 0} remaining`}.`);
+        : `Purge: ${result.reason || `${result.remaining || 0} remaining`}.`, result.purged ? 'success' : 'info');
     } catch (error) {
       console.error('Landfall demo purge failed:', error.message);
-      setStatus(`Purge error: ${error.message}`);
+      setStatus(`Purge error: ${error.message}`, 'error');
     }
   };
 
   const viewLedger = async () => {
     if (!runId) {
-      setStatus('No run id yet; run pre-flight first.');
+      setStatus('No run id yet; run pre-flight first.', 'warning');
       return;
     }
     setStatus(`Loading ledger for ${runId}...`);
@@ -485,19 +514,19 @@ export function MissionControl() {
       setLedger(result);
       const count = Array.isArray(result?.events) ? result.events.length : 0;
       const runState = result?.run?.state || 'no-run-row';
-      setStatus(`Ledger loaded for ${runId}: ${count} event(s), run state ${runState}.`);
+      setStatus(`Ledger loaded for ${runId}: ${count} event(s), run state ${runState}.`, 'success');
       // Show the timeline that the user just asked to load.
       setSelectedTab(2);
     } catch (error) {
       console.error('Landfall ledger load failed:', error);
       const message = error?.message || String(error);
-      setStatus(`Ledger error for ${runId}: ${message}`);
+      setStatus(`Ledger error for ${runId}: ${message}`, 'error');
     }
   };
 
   const exportEvidence = async () => {
     if (!runId) {
-      setStatus('No run id yet; run pre-flight first.');
+      setStatus('No run id yet; run pre-flight first.', 'warning');
       return;
     }
     setStatus(`Exporting evidence for ${runId}...`);
@@ -509,18 +538,18 @@ export function MissionControl() {
       console.log('Landfall export-ledger result:', result);
       setExportResult(result);
       if (!result?.ok) {
-        setStatus(`Export failed for ${runId}: ${result?.detail || result?.error || 'unknown error'}.`);
+        setStatus(`Export failed for ${runId}: ${result?.detail || result?.error || 'unknown error'}.`, 'error');
         return;
       }
       // The full detail already appears in the timeline's SectionMessage;
       // keep the quiet status line short so the same sentence is not repeated.
       setStatus(result.replayed
         ? `Evidence export replayed for ${runId}.`
-        : `Evidence export completed for ${runId}.`);
+        : `Evidence export completed for ${runId}.`, 'success');
     } catch (error) {
       console.error('Landfall evidence export failed:', error);
       const message = error?.message || String(error);
-      setStatus(`Export error for ${runId}: ${message}`);
+      setStatus(`Export error for ${runId}: ${message}`, 'error');
     }
   };
 
@@ -529,7 +558,7 @@ export function MissionControl() {
   // nothing is written and no schema is touched.
   const verifyIntegrity = async () => {
     if (!runId) {
-      setStatus('No run id yet; run pre-flight first.');
+      setStatus('No run id yet; run pre-flight first.', 'warning');
       return;
     }
     setStatus(`Verifying ledger integrity for ${runId}...`);
@@ -542,7 +571,7 @@ export function MissionControl() {
       setIntegrity(result);
       setStatus(result?.verified
         ? `Ledger integrity verified for ${runId} (root ${String(result?.rootHash || '').slice(0, 12)}…).`
-        : `Ledger integrity check failed for ${runId}.`);
+        : `Ledger integrity check failed for ${runId}.`, result?.verified ? 'success' : 'error');
       // Refresh the timeline view so it matches the rows just verified; this
       // also clears the "new events recorded" banner right after re-verify.
       try {
@@ -561,7 +590,7 @@ export function MissionControl() {
         eventCount: 0,
         hashesByEventId: {},
       });
-      setStatus(`Integrity error for ${runId}: ${error?.message || String(error)}`);
+      setStatus(`Integrity error for ${runId}: ${error?.message || String(error)}`, 'error');
     } finally {
       setVerifying(false);
     }
@@ -571,9 +600,9 @@ export function MissionControl() {
     try {
       const result = await invoke('landfall-dispatch', { actionKey: 'get-halt-status', input: {} });
       setHalted(Boolean(result?.halted));
-      setStatus(result?.halted ? 'Kill switch is ON (executions halted).' : 'Kill switch is OFF.');
+      setStatus(result?.halted ? 'Kill switch is ON (executions halted).' : 'Kill switch is OFF.', result?.halted ? 'warning' : 'success');
     } catch (error) {
-      setStatus(`Halt status error: ${error?.message || String(error)}`);
+      setStatus(`Halt status error: ${error?.message || String(error)}`, 'error');
     }
   };
 
@@ -593,9 +622,9 @@ export function MissionControl() {
     try {
       const result = await invoke('landfall-dispatch', { actionKey: nextAction, input: {} });
       setHalted(Boolean(result?.halted));
-      setStatus(result?.halted ? 'Kill switch ON: executions will be refused (ledger preserved).' : 'Kill switch OFF: executions allowed.');
+      setStatus(result?.halted ? 'Kill switch ON: executions will be refused (ledger preserved).' : 'Kill switch OFF: executions allowed.', result?.halted ? 'warning' : 'success');
     } catch (error) {
-      setStatus(`Kill switch error: ${error?.message || String(error)}`);
+      setStatus(`Kill switch error: ${error?.message || String(error)}`, 'error');
     }
   };
 
@@ -619,12 +648,12 @@ export function MissionControl() {
       }));
       setStatus(next
         ? 'HIGH blast radius will require INDEPENDENT approval.'
-        : 'Approval policy unchanged: REQUESTER_ONLY by default.');
+        : 'Approval policy unchanged: REQUESTER_ONLY by default.', next ? 'warning' : 'info');
     } catch (error) {
       // Put the switch back where it was: nothing was persisted.
       setApprovalControls((current) => ({ ...current, escalateHighBlastRadius: previous }));
       console.error('Landfall approval controls save failed:', error.message);
-      setStatus(`Approval controls error: ${error.message}`);
+      setStatus(`Approval controls error: ${error.message}`, 'error');
     } finally {
       setEscalationBusy(false);
     }
@@ -647,7 +676,7 @@ export function MissionControl() {
       if (kind === 'RESOLVE_CONFLICT') {
         const ari = chosenAri || firstEvidence(finding.evidence) || firstEvidence(finding?.recovery?.payload?.sources);
         if (!ari) {
-          setStatus('Cannot record decision: no source ARI in the finding evidence.');
+          setStatus('Cannot record decision: no source ARI in the finding evidence.', 'warning');
           return;
         }
         setStatus(`Recording canonical decision: ${ari}...`);
@@ -655,7 +684,7 @@ export function MissionControl() {
           actionKey: 'record-decision',
           input: { runId, issueKey, ari },
         });
-        setStatus(result.replayed ? `Decision already recorded for ${ari}.` : `Canonical decision recorded for ${ari}. Re-run pre-flight.`);
+        setStatus(result.replayed ? `Decision already recorded for ${ari}.` : `Canonical decision recorded for ${ari}. Re-run pre-flight.`, 'success');
       } else if (kind === 'APPLY_CRITERIA') {
         let criteria = Array.isArray(finding?.recovery?.payload?.draft) ? finding.recovery.payload.draft : [];
         if (criteria.length === 0) {
@@ -681,12 +710,12 @@ export function MissionControl() {
         });
         setStatus(result.replayed
           ? 'Acceptance criteria already applied.'
-          : `Applied ${result.count || criteria.length} acceptance criteria (drafted). Re-run pre-flight.`);
+          : `Applied ${result.count || criteria.length} acceptance criteria (drafted). Re-run pre-flight.`, result.replayed ? 'info' : 'success');
       } else if (kind === 'LINK_SPEC') {
         const spec = (bundle?.sections?.specs || [])[0];
         const pageId = pageIdFromAri(spec?.id) || pageIdFromAri(spec?.url);
         if (!pageId) {
-          setStatus('Cannot link spec: no Confluence page id found in the bundle sources. Use a page link with a numeric id.');
+          setStatus('Cannot link spec: no Confluence page id found in the bundle sources. Use a page link with a numeric id.', 'warning');
           return;
         }
         setStatus(`Linking spec page ${pageId}...`);
@@ -694,13 +723,13 @@ export function MissionControl() {
           actionKey: 'link-spec',
           input: { runId, issueKey, pageId, title: spec?.title || undefined },
         });
-        setStatus(result.replayed ? `Spec page ${pageId} already linked.` : `Spec page ${pageId} linked. Re-run pre-flight.`);
+        setStatus(result.replayed ? `Spec page ${pageId} already linked.` : `Spec page ${pageId} linked. Re-run pre-flight.`, result.replayed ? 'info' : 'success');
       } else {
         setStatus(`No automatic recovery action for ${kind || 'this finding'}.`);
       }
     } catch (error) {
       console.error('Landfall recovery action failed:', error.message);
-      setStatus(`Recovery error: ${error.message}`);
+      setStatus(`Recovery error: ${error.message}`, 'error');
     }
   };
 
@@ -712,12 +741,16 @@ export function MissionControl() {
   const failedChecks = (verdict?.findings || []).filter((item) => item.severity === 'HARD_GATE');
   const failedCount = failedChecks.length;
 
+  // The header status lozenge carries ONLY the machine status. The numeric
+  // score is rendered as its own element beside it (see the header card) so a
+  // reader can scan "Landfall [GO] 85/100" without parsing one compound string.
+  // The failed-check count is not lost: the Safety check tab still shows it.
   const headerBadge = (() => {
     if (halted === true) return { text: 'HALTED', appearance: 'removed' };
     if (!verdict) return { text: 'READY', appearance: 'default' };
-    if (verdict.band === 'GO') return { text: `GO · ${verdict.score}/100`, appearance: 'success' };
-    if (verdict.band === 'CONDITIONAL_GO') return { text: `CONDITIONAL GO · ${verdict.score}/100`, appearance: 'moved' };
-    return { text: `STOP — ${countNoun(failedCount, 'check')} failed`, appearance: 'removed' };
+    if (verdict.band === 'GO') return { text: 'GO', appearance: 'success' };
+    if (verdict.band === 'CONDITIONAL_GO') return { text: 'CONDITIONAL GO', appearance: 'moved' };
+    return { text: 'STOP', appearance: 'removed' };
   })();
 
   // Turn a spec ARI into the short title used by the recovery buttons, e.g.
@@ -1048,29 +1081,54 @@ export function MissionControl() {
   // -------------------------------------------------------------------------
   return (
     <Stack space="space.200">
-      {/* 1. Header card: name + status on the left, primary actions on right. */}
+      {/* 1. Header card. The left-hand reading order is deliberate:
+             - product name + status lozenge + score on the first line,
+             - a green check with "All checks passed" when the gate is clean,
+             - a grey, low-emphasis subtitle describing the governed issue.
+          The right-hand side keeps the secondary action before the primary. */}
       <Box xcss={headerCardXcss}>
-        <Inline space="space.200" alignBlock="center" spread shouldWrap>
-          <Stack space="space.050">
-            <Inline space="space.100" alignBlock="center" shouldWrap>
-              <Heading size="medium">Landfall</Heading>
-              <Lozenge appearance={headerBadge.appearance}>{headerBadge.text}</Lozenge>
+        <Stack space="space.100">
+          <Inline space="space.200" alignBlock="center" spread shouldWrap>
+            <Stack space="space.050">
+              {/* Line 1: name, status lozenge, then the score as its own token. */}
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Heading size="medium">Landfall</Heading>
+                <Lozenge appearance={headerBadge.appearance}>{headerBadge.text}</Lozenge>
+                {verdict && <Text weight="bold">{`${verdict.score}/100`}</Text>}
+              </Inline>
+              {/* Line 2: only shown for a clean gate. The green check glyph
+                  reinforces the passing status at a glance. */}
               {verdict?.band === 'GO' && (
-                <Text size="small" color="color.text.subtle">All checks passed</Text>
+                <Inline space="space.050" alignBlock="center">
+                  <Icon glyph="check-circle" label="" color="color.icon.success" size="small" />
+                  <Text size="small" color="color.text.success">All checks passed</Text>
+                </Inline>
               )}
+              {/* Line 3: grey context subtitle. */}
+              <Text size="small" color="color.text.subtle">
+                {issueKey ? `Governed delivery for ${issueKey}` : 'Governed delivery for the current issue'}
+              </Text>
+            </Stack>
+            {/* Right side: secondary action first, then the blue primary action. */}
+            <Inline space="space.100" alignBlock="center">
+              <Button onClick={assembleContext}>Refresh context</Button>
+              <Button appearance="primary" onClick={runPreflight}>Run safety check</Button>
             </Inline>
-            <Text size="small" color="color.text.subtle">
-              {issueKey ? `Governed delivery for ${issueKey}` : 'Governed delivery for the current issue'}
-            </Text>
-          </Stack>
-          <Inline space="space.100" alignBlock="center">
-            <Button onClick={assembleContext}>Refresh context</Button>
-            <Button appearance="primary" onClick={runPreflight}>Run safety check</Button>
           </Inline>
-        </Inline>
+
+          {/* Shared feedback strip: the quiet status line that used to sit below
+              the tabs now lives here, so every tab sees the latest action result
+              and each message is coloured by its severity. */}
+          <FeedbackStrip kind={status.kind} text={status.text} />
+        </Stack>
       </Box>
 
-      {/* 2. Tabbed workspace — one job on screen at a time. */}
+      {/* 2. Tabbed workspace — one job on screen at a time.
+          Each TabPanel's Stack uses grow="fill": the Tabs component renders
+          [role=tabpanel] as a ROW flex container, so without it the Stack is a
+          flex item that hugs its widest child, and the whole tab visibly
+          narrows whenever the findings table loses its wide rows (for example
+          after the blocking checks are resolved and the safety check re-runs). */}
       <Tabs id="landfall-mission-control-tabs" selected={selectedTab} onChange={setSelectedTab}>
         <TabList>
           <Tab>Safety check</Tab>
@@ -1081,7 +1139,7 @@ export function MissionControl() {
 
         {/* ---- Tab 1: Safety check ---- */}
         <TabPanel>
-          <Stack space="space.200">
+          <Stack space="space.200" grow="fill">
             {!verdict ? (
               <SectionMessage appearance="info" title="Safety check">
                 <Text>
@@ -1198,7 +1256,7 @@ export function MissionControl() {
 
         {/* ---- Tab 2: Preview & approve ---- */}
         <TabPanel>
-          <Stack space="space.200">
+          <Stack space="space.200" grow="fill">
             {!plan ? (
               <SectionMessage appearance="info" title={'Preview & approve'}>
                 <Text>Run the safety check first to draft an approval plan.</Text>
@@ -1285,7 +1343,7 @@ export function MissionControl() {
 
         {/* ---- Tab 3: Timeline & Undo ---- */}
         <TabPanel>
-          <Stack space="space.200">
+          <Stack space="space.200" grow="fill">
             <Inline space="space.100" alignBlock="center" spread shouldWrap>
               <Heading size="small">Timeline &amp; Undo</Heading>
               <Text size="small" color="color.text.subtle">
@@ -1425,7 +1483,7 @@ export function MissionControl() {
 
         {/* ---- Tab 4: Admin & Demo ---- */}
         <TabPanel>
-          <Stack space="space.200">
+          <Stack space="space.200" grow="fill">
             <Box xcss={sectionCardXcss}>
               <Stack space="space.100">
                 <Heading size="small">Emergency Kill Switch</Heading>
@@ -1508,9 +1566,6 @@ export function MissionControl() {
           </Stack>
         </TabPanel>
       </Tabs>
-
-      {/* Quiet feedback line: keeps all existing status messages discoverable. */}
-      <Text size="small" color="color.text.subtle">{status}</Text>
     </Stack>
   );
 }
