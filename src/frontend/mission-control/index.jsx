@@ -533,7 +533,9 @@ export function MissionControl() {
         actionKey: 'get-undo-lineage',
         input: { runId: targetRunId },
       });
-      setUndoLineage(result);
+      // Stamp the run this snapshot belongs to, so a later run switch can
+      // never show (or gate Undo on) another run's lineage.
+      setUndoLineage({ ...result, sourceRunId: targetRunId });
       if (!quiet) {
         setStatus(result?.hasRollback
           ? `Undo lineage: ${result.totalReversed}/${result.totalApplied} change(s) reversed.`
@@ -975,6 +977,19 @@ export function MissionControl() {
     return [...new Set(plannedWrites.flatMap((step) => step.evidence || []))];
   })();
 
+  // Run-scoped result guards. A result row is only rendered while it still
+  // belongs to the run currently on screen, so switching runs can never show
+  // "Executed"/"Rolled back"/"Audit page exported" for the wrong run.
+  // executePlan and export-ledger echo the run id back; rollback-run returns
+  // the rollback run's own id (sourceRunId is stored when it starts), and the
+  // undo lineage is stamped with the run it was loaded for.
+  const executionForCurrentRun = Boolean(execution) && execution.runId === runId;
+  const rollbackForCurrentRun = Boolean(rollback) && rollback.sourceRunId === runId;
+  // An export error object may not carry a run id; show it rather than hide it.
+  const exportForCurrentRun = Boolean(exportResult)
+    && (!exportResult.runId || exportResult.runId === runId);
+  const undoLineageForCurrentRun = Boolean(undoLineage) && undoLineage.sourceRunId === runId;
+
   // Gate the write buttons on the same conditions the saga enforces.
   // Signing is also paused while the kill switch is on, matching Apply.
   // (The backend refuses execution while halted; this keeps approval from
@@ -982,7 +997,19 @@ export function MissionControl() {
   const canApprove = Boolean(runId) && verdict?.band !== 'NO_GO' && halted !== true;
   const canApply = Boolean(runId) && verdict?.band !== 'NO_GO' && approval?.state === 'approved'
     && !execution?.ok && halted !== true;
-  const canUndo = Boolean(runId) && (
+  // Nothing left to undo once a rollback finished without failures. A skipped
+  // step does not re-enable Undo: selectRollbackSteps re-selects every
+  // WRITE_OK step, so a retry would re-run the inverses that already
+  // succeeded (a double undo), and a skip means there was nothing to undo.
+  // Deferred steps never applied, so they are not pending reversals either.
+  const appliedUndoPairs = (undoLineageForCurrentRun ? undoLineage.pairs || [] : [])
+    .filter((pair) => pair.applyOutcome !== 'DEFERRED');
+  const fullyReversed =
+    (rollbackForCurrentRun && rollback.ok && rollback.failed === 0)
+    || (appliedUndoPairs.length > 0
+      && appliedUndoPairs.every((pair) => pair.undoOutcome === 'COMPENSATION_APPLIED'
+        || pair.undoOutcome === 'SKIPPED'));
+  const canUndo = Boolean(runId) && !fullyReversed && (
     execution?.ok === true || (ledger?.events || []).some((event) => event.event_type === 'WRITE_OK')
   );
   // The saga only sets state=COMPLETED after every verification check passes.
@@ -1008,16 +1035,6 @@ export function MissionControl() {
   // pageUrl is present on both a fresh export and an idempotent replay (the
   // backend persists it in the idempotency record); rootHash is only present
   // when the backend returned it.
-  // Run-scoped result guards. A result row is only rendered while it still
-  // belongs to the run currently on screen, so switching runs can never show
-  // "Executed"/"Rolled back"/"Audit page exported" for the wrong run.
-  // executePlan and export-ledger echo the run id back; rollback-run returns
-  // the rollback run's own id, hence the locally stored sourceRunId.
-  const executionForCurrentRun = Boolean(execution) && execution.runId === runId;
-  const rollbackForCurrentRun = Boolean(rollback) && rollback.sourceRunId === runId;
-  // An export error object may not carry a run id; show it rather than hide it.
-  const exportForCurrentRun = Boolean(exportResult)
-    && (!exportResult.runId || exportResult.runId === runId);
 
   // Export result, shared by the Preview and Timeline tabs. A failure gets its
   // own red banner with the backend detail, instead of the success sentence
@@ -1771,7 +1788,7 @@ export function MissionControl() {
 
             {/* Side-by-side undo lineage: rendered once loaded (button click,
                 or automatically right after a rollback completes). */}
-            {undoLineage && (
+            {undoLineageForCurrentRun && (
               <Stack space="space.100">
                 <Text size="small" color="color.text.subtle">
                   {`Reversibility: ${undoLineage.totalReversed}/${undoLineage.totalApplied} changes reversed · ${undoLineage.rollbackRunId ? `linked rollback run ${undoLineage.rollbackRunId}` : 'no rollback run yet'}`}

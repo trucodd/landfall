@@ -60,14 +60,39 @@ export async function revertTransition({ issueKey, to }) {
 // ---------------------------------------------------------------------------
 // 3. post-comment -> delete the comment the forward write created.
 // ---------------------------------------------------------------------------
-export async function deleteOwnComment({ issueKey, commentId }) {
+// Production request for the comment endpoint; injectable so tests never need
+// a Forge runtime, exactly like the page requests below.
+function defaultCommentRequest(issueKey, commentId, init) {
+  return asUser().requestJira(
+    route`/rest/api/3/issue/${issueKey}/comment/${commentId}`,
+    init
+  );
+}
+
+export async function deleteOwnComment({
+  issueKey,
+  commentId,
+  requestComment = defaultCommentRequest,
+}) {
   if (!commentId) {
+    // Unknown state, not a proven deletion: keep it a failure so the caller
+    // does not record a reversal that never happened.
     return { ok: false, status: 404, body: { errorMessages: ['No comment id recorded'] } };
   }
-  const response = await asUser().requestJira(
-    route`/rest/api/3/issue/${issueKey}/comment/${commentId}`,
-    { method: 'DELETE' }
-  );
+  const response = await requestComment(issueKey, commentId, { method: 'DELETE' });
+  // A real 404 from the DELETE means the comment is already gone - exactly the
+  // end state the rollback wants. Report it as a deliberate skip (not a
+  // failure, and not a fake reversal) so one already-deleted comment cannot
+  // block the whole rollback.
+  if (response.status === 404) {
+    return {
+      ok: false,
+      skipped: true,
+      alreadyGone: true,
+      status: 404,
+      reason: 'Comment already deleted',
+    };
+  }
   return loadBody(response);
 }
 

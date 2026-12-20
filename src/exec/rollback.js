@@ -307,6 +307,9 @@ export async function executeRollback({ runId, bitbucketBridge } = {}) {
         ok: result.ok,
         status: result.status,
         ...(result.skipped ? { skipped: true } : {}),
+        // A 404 on the comment delete proves the resource is already gone;
+        // record that in the audit trail instead of a bare skip.
+        ...(result.alreadyGone ? { alreadyGone: true } : {}),
         ...(reason ? { reason } : {}),
       },
       outcome: state,

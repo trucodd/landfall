@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deleteBranch, declinePr, restorePage } from './inverses.js';
+import { deleteBranch, deleteOwnComment, declinePr, restorePage } from './inverses.js';
 
 // Minimal Forge product response: bodyOf() only needs text().
 function jsonResponse(body, { ok = true, status = 200 } = {}) {
@@ -140,4 +140,64 @@ test('restorePage skips the v1 restore when the target version is current or new
   assert.equal(result.status, 409);
   assert.match(result.reason, /not older than current/);
   assert.equal(versionCalls, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Comment delete: a 404 from Jira means the comment is already gone.
+// ---------------------------------------------------------------------------
+
+test('deleteOwnComment treats an HTTP 404 as already gone, not a failure', async () => {
+  const calls = [];
+  const result = await deleteOwnComment({
+    issueKey: 'LF-61',
+    commentId: '10042',
+    requestComment: async (issueKey, commentId, init) => {
+      calls.push({ issueKey, commentId, init });
+      return jsonResponse({ errorMessages: ['Comment not found'] }, { ok: false, status: 404 });
+    },
+  });
+
+  assert.deepEqual(calls, [{ issueKey: 'LF-61', commentId: '10042', init: { method: 'DELETE' } }]);
+  // Not a success (nothing was reversed) but a deliberate skip, so the
+  // rollback can continue instead of failing forever on a deleted comment.
+  assert.equal(result.ok, false);
+  assert.equal(result.skipped, true);
+  assert.equal(result.alreadyGone, true);
+  assert.equal(result.status, 404);
+  assert.match(result.reason, /already deleted/);
+});
+
+test('deleteOwnComment keeps a non-404 error as a failure', async () => {
+  const result = await deleteOwnComment({
+    issueKey: 'LF-61',
+    commentId: '10042',
+    requestComment: async () => jsonResponse(
+      { errorMessages: ['Forbidden'] },
+      { ok: false, status: 403 }
+    ),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.skipped, undefined);
+  assert.equal(result.alreadyGone, undefined);
+  assert.equal(result.status, 403);
+});
+
+test('deleteOwnComment still fails closed when no comment id was recorded', async () => {
+  let called = false;
+  const result = await deleteOwnComment({
+    issueKey: 'LF-61',
+    commentId: null,
+    requestComment: async () => {
+      called = true;
+      return jsonResponse({}, { ok: true, status: 204 });
+    },
+  });
+
+  // A missing id is an unknown state, never "already gone": no request is made
+  // and the outcome stays a failure.
+  assert.equal(called, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.skipped, undefined);
+  assert.equal(result.alreadyGone, undefined);
 });
