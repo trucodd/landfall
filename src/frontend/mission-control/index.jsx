@@ -77,6 +77,18 @@ const sectionCardXcss = xcss({
   padding: 'space.200',
 });
 
+// Compact outcome card from the latest reference designs: a bordered row with
+// a green check, a bold label, a short lozenge, a grey detail line and an
+// optional right-aligned action. It replaces full green SectionMessage banners
+// for *successful* outcomes; error/warning banners keep their colour.
+const summaryCardXcss = xcss({
+  borderColor: 'color.border',
+  borderStyle: 'solid',
+  borderWidth: '1px',
+  borderRadius: 'radius.medium',
+  padding: 'space.150',
+});
+
 // ---------------------------------------------------------------------------
 // Pure presentation helpers. These never mutate data and never call APIs.
 // ---------------------------------------------------------------------------
@@ -260,6 +272,28 @@ function FeedbackStrip({ kind, text, isBusy }) {
   );
 }
 
+// One successful outcome, rendered in the reference design's card language
+// instead of a full green banner. `tag` is the short green lozenge (APPLIED,
+// REVERSED, VERIFIED · 22/22, EXPORTED...), `detail` the grey supporting line
+// and `action` an optional link on the right.
+function SummaryCard({ label, tag, detail, action }) {
+  return (
+    <Box xcss={summaryCardXcss}>
+      <Inline space="space.100" alignBlock="center" spread shouldWrap>
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <Icon glyph="success" label="" color="color.icon.success" />
+          <Strong>{label}</Strong>
+          {tag && <Lozenge appearance="success">{tag}</Lozenge>}
+          {detail && (
+            <Text size="small" color="color.text.subtle">{detail}</Text>
+          )}
+        </Inline>
+        {action}
+      </Inline>
+    </Box>
+  );
+}
+
 
 
 export function MissionControl() {
@@ -425,7 +459,13 @@ export function MissionControl() {
       });
       setPlan(drafted.plan);
       setApproval(null);
+      // A fresh verdict drafts a new plan and resets the approval, so every
+      // execution-scoped result from the previous plan is stale. Clearing them
+      // also re-arms "Apply", which is gated on !execution?.ok and on the
+      // signed approval.
       setExecution(null);
+      setRollback(null);
+      setExportResult(null);
       // Reveal the findings in the Safety check tab after the header action.
       setSelectedTab(0);
       setStatus(
@@ -452,6 +492,11 @@ export function MissionControl() {
         input: { runId },
       });
       setApproval(result.approval);
+      // A newly signed approval re-arms "Apply", so results from the previous
+      // approval must not linger and keep the button disabled.
+      setExecution(null);
+      setRollback(null);
+      setExportResult(null);
       setStatus(`Approval ${result.approval.state}; expires ${result.approval.control.expiresAt}.`, 'success');
     } catch (error) {
       console.error('Landfall approval failed:', error.message);
@@ -508,7 +553,9 @@ export function MissionControl() {
         actionKey: 'rollback-run',
         input: { runId },
       });
-      setRollback(result);
+      // rollback-run returns the NEW rollback run's id in `runId`, so keep the
+      // run that was actually undone alongside it for the render guard.
+      setRollback({ ...result, sourceRunId: runId });
       setStatus(`Rollback run ${result.runId}: reversed ${result.reversed} write(s).`, 'success');
       // Refresh the lineage viewer immediately with the new rollback rows.
       await loadUndoLineage(runId, { quiet: true });
@@ -961,10 +1008,21 @@ export function MissionControl() {
   // pageUrl is present on both a fresh export and an idempotent replay (the
   // backend persists it in the idempotency record); rootHash is only present
   // when the backend returned it.
+  // Run-scoped result guards. A result row is only rendered while it still
+  // belongs to the run currently on screen, so switching runs can never show
+  // "Executed"/"Rolled back"/"Audit page exported" for the wrong run.
+  // executePlan and export-ledger echo the run id back; rollback-run returns
+  // the rollback run's own id, hence the locally stored sourceRunId.
+  const executionForCurrentRun = Boolean(execution) && execution.runId === runId;
+  const rollbackForCurrentRun = Boolean(rollback) && rollback.sourceRunId === runId;
+  // An export error object may not carry a run id; show it rather than hide it.
+  const exportForCurrentRun = Boolean(exportResult)
+    && (!exportResult.runId || exportResult.runId === runId);
+
   // Export result, shared by the Preview and Timeline tabs. A failure gets its
   // own red banner with the backend detail, instead of the success sentence
   // claiming a page that was never created.
-  const exportStatusMessage = exportResult ? (
+  const exportStatusMessage = exportForCurrentRun ? (
     exportResult.ok === false ? (
       <SectionMessage appearance="error" title="Export failed">
         <Text>
@@ -972,21 +1030,35 @@ export function MissionControl() {
         </Text>
       </SectionMessage>
     ) : (
-      <SectionMessage
-        appearance="success"
-        title={exportResult.replayed ? 'Audit page already exported' : 'Audit page exported'}
-      >
-        <Text>{`Run ${exportResult.runId || runId}: Confluence page ${exportResult.pageId || 'unknown'}.`}</Text>
-        {exportResult.pageUrl && (
-          <Text>
-            <Link href={exportResult.pageUrl} openNewTab>Open audit page in Confluence</Link>
-          </Text>
-        )}
-        {exportResult.rootHash && (
-          <Text size="small" color="color.text.subtle">
-            {`Root hash: ${String(exportResult.rootHash).slice(0, 12)}…`}
-          </Text>
-        )}
+      // Success uses the compact outcome card; the error branch above keeps
+      // its red banner so a failure can never look like an export.
+      <SummaryCard
+        label="Audit export"
+        tag={exportResult.replayed ? 'REPLAYED' : 'EXPORTED'}
+        detail={`Run ${exportResult.runId || runId || 'unknown'} · Confluence page ${exportResult.pageId || 'unknown'}${exportResult.rootHash ? ` · root: ${String(exportResult.rootHash).slice(0, 12)}…` : ''}`}
+        action={exportResult.pageUrl
+          ? <Link href={exportResult.pageUrl} openNewTab>Open in Confluence</Link>
+          : null}
+      />
+    )
+  ) : null;
+
+  // Rollback outcome, shared by the Preview and Timeline tabs. Success is the
+  // compact "Rolled back / REVERSED" card; a partial rollback keeps its amber
+  // banner with the failure count.
+  const rollbackStatusMessage = rollbackForCurrentRun ? (
+    rollback.ok ? (
+      <SummaryCard
+        label="Rolled back"
+        tag="REVERSED"
+        detail={`Run ${rollback.runId} · ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}`}
+      />
+    ) : (
+      <SectionMessage appearance="warning" title="Rollback partially completed">
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <Lozenge appearance="moved">PARTIAL</Lozenge>
+          <Text>{`Run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
+        </Inline>
       </SectionMessage>
     )
   ) : null;
@@ -1278,10 +1350,21 @@ export function MissionControl() {
               />
             ) : (
               <Stack space="space.200">
+                {/* A NO_GO verdict does not always mean a hard-gate check
+                    failed: the score can simply be below the threshold. Only
+                    claim "N checks failed" when there really are failed
+                    checks, otherwise explain the score instead of the
+                    nonsensical "STOP — 0 checks failed". */}
                 {verdict.band === 'NO_GO' && (
-                  <SectionMessage appearance="error" title={`STOP — ${countNoun(failedCount, 'check')} failed`}>
-                    <Text>{`Blocked by ${countNoun(failedCount, 'check')} — fix below to unlock approval.`}</Text>
-                  </SectionMessage>
+                  failedCount > 0 ? (
+                    <SectionMessage appearance="error" title={`STOP — ${countNoun(failedCount, 'check')} failed`}>
+                      <Text>{`Blocked by ${countNoun(failedCount, 'check')} — fix below to unlock approval.`}</Text>
+                    </SectionMessage>
+                  ) : (
+                    <SectionMessage appearance="error" title={`STOP — score below threshold (${verdict.score}/100)`}>
+                      <Text>Review deductions below to bring the score up before approving.</Text>
+                    </SectionMessage>
+                  )
                 )}
                 {verdict.band === 'CONDITIONAL_GO' && (
                   <SectionMessage appearance="warning" title="CONDITIONAL GO">
@@ -1506,35 +1589,31 @@ export function MissionControl() {
                   {`Single-use approval · expires ${approval?.control?.expiresAt || 'in 15 minutes'} · ${approval?.state ? 'plan hash verified' : 'plan hash pending'}`}
                 </Text>
 
-                {execution && (
-                  <SectionMessage
-                    appearance={execution.ok ? 'success' : 'warning'}
-                    title={execution.ok ? 'Execution complete' : 'Execution partially completed'}
-                  >
-                    <Inline space="space.100" alignBlock="center" shouldWrap>
-                      <Lozenge appearance={execution.ok ? 'success' : 'moved'}>
-                        {execution.ok ? 'APPLIED' : 'PARTIAL'}
-                      </Lozenge>
-                      <Text>
-                        {`${execution.state}${execution.failedStep ? ` at ${execution.failedStep}` : ''}${execution.reason ? `: ${execution.reason}` : ''}`}
-                      </Text>
-                    </Inline>
-                    <Text size="small">{(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}</Text>
-                  </SectionMessage>
+                {executionForCurrentRun && (
+                  execution.ok ? (
+                    <SummaryCard
+                      label="Executed"
+                      tag="APPLIED"
+                      detail={(() => {
+                        const steps = execution.results || [];
+                        const okCount = steps.filter((step) => step.state === 'OK').length;
+                        const list = steps.map((step) => `${step.seq}:${step.state}`).join(' – ');
+                        return `${okCount}/${steps.length} OK${list ? ` (${list})` : ''} · ${execution.state}`;
+                      })()}
+                    />
+                  ) : (
+                    <SectionMessage appearance="warning" title="Execution partially completed">
+                      <Inline space="space.100" alignBlock="center" shouldWrap>
+                        <Lozenge appearance="moved">PARTIAL</Lozenge>
+                        <Text>
+                          {`${execution.state}${execution.failedStep ? ` at ${execution.failedStep}` : ''}${execution.reason ? `: ${execution.reason}` : ''}`}
+                        </Text>
+                      </Inline>
+                      <Text size="small">{(execution.results || []).map((step) => `${step.seq}:${step.state}`).join(', ')}</Text>
+                    </SectionMessage>
+                  )
                 )}
-                {rollback && (
-                  <SectionMessage
-                    appearance={rollback.ok ? 'success' : 'warning'}
-                    title={rollback.ok ? 'Rollback complete' : 'Rollback partially completed'}
-                  >
-                    <Inline space="space.100" alignBlock="center" shouldWrap>
-                      <Lozenge appearance={rollback.ok ? 'success' : 'moved'}>
-                        {rollback.ok ? 'REVERSED' : 'PARTIAL'}
-                      </Lozenge>
-                      <Text>{`Run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
-                    </Inline>
-                  </SectionMessage>
-                )}
+                {rollbackStatusMessage}
                 {exportStatusMessage}
               </Stack>
             )}
@@ -1624,14 +1703,11 @@ export function MissionControl() {
                 </SectionMessage>
               ) : integrity ? (
                 integrity.verified ? (
-                  <SectionMessage
-                    appearance="success"
-                    title={`Integrity verified (${integrity.eventCount}/${integrity.eventCount} events) · root: ${String(integrity.rootHash || '').slice(0, 12)}…`}
-                  >
-                    <Text size="small">
-                      SHA-256 hash-chained append-only ledger · Stamped on Confluence audit export
-                    </Text>
-                  </SectionMessage>
+                  <SummaryCard
+                    label="Ledger integrity"
+                    tag={`VERIFIED · ${integrity.eventCount}/${integrity.eventCount}`}
+                    detail={`SHA-256 hash chain · root: ${String(integrity.rootHash || '').slice(0, 12)}… · Stamped on Confluence audit export`}
+                  />
                 ) : (
                   <SectionMessage
                     appearance="error"
@@ -1751,19 +1827,7 @@ export function MissionControl() {
                 />
               )
             )}
-            {rollback && (
-              <SectionMessage
-                appearance={rollback.ok ? 'success' : 'warning'}
-                title={rollback.ok ? 'Rollback complete' : 'Rollback partially completed'}
-              >
-                <Inline space="space.100" alignBlock="center" shouldWrap>
-                  <Lozenge appearance={rollback.ok ? 'success' : 'moved'}>
-                    {rollback.ok ? 'REVERSED' : 'PARTIAL'}
-                  </Lozenge>
-                  <Text>{`Run ${rollback.runId}: ${rollback.reversed}/${rollback.total ?? rollback.reversed} write(s) reversed${rollback.failed ? ` · ${rollback.failed} failed` : ''}.`}</Text>
-                </Inline>
-              </SectionMessage>
-            )}
+            {rollbackStatusMessage}
           </Stack>
         </TabPanel>
 
