@@ -11,6 +11,8 @@ import {
   issueKeyFrom,
   isRovoActionCall,
   missingIdentityResult,
+  PreconditionError,
+  preconditionResult,
 } from './invocation.js';
 
 test('Rovo-shaped apply-criteria call resolves accountId from payload.context', () => {
@@ -103,4 +105,51 @@ test('a Rovo apply-criteria call without identity fails gracefully and logs keys
   assert.deepEqual(logged[0][1].payloadContextKeys, ['cloudId', 'moduleKey']);
   // Only key names are logged; no context values leak.
   assert.doesNotMatch(JSON.stringify(logged[0][1]), /secret-cloud-value|en-US|557058/);
+});
+
+test('a missing-plan precondition becomes a structured Rovo result', () => {
+  // Both confirmation actions require get-plan to have stored a plan first.
+  for (const action of ['approve-plan', 'execute-plan']) {
+    const error = new PreconditionError('No plan for this runId; call get-plan first.', {
+      nextAction: 'get-plan',
+    });
+    assert.deepEqual(
+      preconditionResult(error, {
+        action,
+        payload: { context: { moduleKey: action } },
+        context: {},
+      }),
+      {
+        ok: false,
+        action,
+        status: 'PRECONDITION_FAILED',
+        error: 'No plan for this runId; call get-plan first.',
+        nextAction: 'get-plan',
+      }
+    );
+  }
+});
+
+test('preconditionResult leaves UI Kit and unexpected errors as throws', () => {
+  const error = new PreconditionError('No plan for this runId; call get-plan first.', {
+    nextAction: 'get-plan',
+  });
+  // UI Kit keeps the original throw contract.
+  assert.equal(
+    preconditionResult(error, {
+      action: 'approve-plan',
+      payload: { call: { payload: { actionKey: 'approve-plan' } } },
+      context: {},
+    }),
+    null
+  );
+  // Only PreconditionError is shaped; real bugs still surface loudly.
+  assert.equal(
+    preconditionResult(new Error('boom'), {
+      action: 'approve-plan',
+      payload: { context: { moduleKey: 'approve-plan' } },
+      context: {},
+    }),
+    null
+  );
 });

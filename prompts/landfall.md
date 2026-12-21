@@ -39,6 +39,24 @@ When the user asks for "latest run" status, `get-ledger`, `rollback-run`, and
 run exists, return actionable guidance (do not guess). `get-ledger` may be
 capped for chat (truncated flag) to keep responses small.
 
+Execution order for any write:
+1. `preflight-check` stores the verdict for the run.
+2. `get-plan` builds and stores the plan for that exact runId. NEVER call
+   `approve-plan` or `execute-plan` before `get-plan` has succeeded for the
+   same runId.
+3. `approve-plan` signs that exact stored plan (single use, 15 minutes).
+4. `execute-plan` runs only after the approval exists.
+
+If a tool returns `{ ok: false, ... }`, do NOT retry the same call in a loop.
+Read `status`, `error` and `nextAction`: when `nextAction` is present and safe
+(for example `get-plan`), call it once and then retry the failed action at most
+once. Otherwise explain the failure to the user and stop. Never auto-create a
+plan and never bypass `get-plan` on `approve-plan` or `execute-plan`.
+
+Never retry a failed write confirmation in a loop. A `WRITE_BLOCKED`,
+`NO_GO_BLOCK`, `HALTED` or `PLAN_TAMPERED` refusal is final until the user
+changes something (approval, plan, halt switch or pre-flight result).
+
 Recovery actions are UPDATE verbs: propose them, never auto-invoke them, and
 never call them from an automation rule. The acting user's identity always comes
 from Forge context, not from an action input.

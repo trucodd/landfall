@@ -23,6 +23,8 @@ import {
   issueKeyFrom,
   isRovoActionCall,
   missingIdentityResult,
+  PreconditionError,
+  preconditionResult,
 } from './context/invocation.js';
 import { evaluate } from './preflight/engine.js';
 import { loadPreflightFacts } from './preflight/facts.js';
@@ -143,11 +145,18 @@ async function loadBundleForPreflight(input, payload, context) {
 }
 
 async function requireRun(runId) {
-  if (!runId) throw new Error('runId is required for this action');
+  if (!runId) {
+    throw new PreconditionError('runId is required for this action', {
+      nextAction: 'assemble-context',
+    });
+  }
   const verdict = await readJson(`lf:verdict:${runId}`);
   const bundle = await readJson(`lf:bundle:${runId}`);
   if (!verdict || !bundle) {
-    throw new Error('No stored verdict and bundle for this runId; run pre-flight first');
+    throw new PreconditionError(
+      'No stored verdict and bundle for this runId; run pre-flight first',
+      { nextAction: 'preflight-check' }
+    );
   }
   return { verdict, bundle };
 }
@@ -162,9 +171,7 @@ async function resolveLatestRunId(input, payload, context) {
   return stored ? { runId: stored, source: 'latest' } : { runId: null, source: 'none' };
 }
 
-export async function dispatch(payload = {}, context = {}) {
-  const { actionKey, input } = readAction(payload, context);
-
+async function routeAction({ actionKey, input, payload, context }) {
   switch (actionKey) {
     case 'assemble-context': {
       const bundle = await assembleBundle({
@@ -201,7 +208,9 @@ export async function dispatch(payload = {}, context = {}) {
     case 'post-verdict': {
       const stored = await readJson(`lf:verdict:${input.runId}`);
       if (!stored) {
-        throw new Error('No stored verdict for this runId; run preflight-check first');
+        throw new PreconditionError('No stored verdict for this runId; run preflight-check first', {
+          nextAction: 'preflight-check',
+        });
       }
       // The comment gets a blast-radius note when the bundle is HIGH. It is
       // best effort: a missing bundle or owner section never blocks posting.
@@ -273,10 +282,17 @@ export async function dispatch(payload = {}, context = {}) {
       // Stage 4 only runs after a GO or CONDITIONAL GO verdict; a NO_GO run
       // can never be approved [S73].
       if (verdict.verdict?.band === 'NO_GO') {
-        throw new Error('Pre-flight verdict is NO_GO; a plan can only be approved for GO or CONDITIONAL GO');
+        throw new PreconditionError(
+          'Pre-flight verdict is NO_GO; a plan can only be approved for GO or CONDITIONAL GO',
+          { nextAction: 'preflight-check' }
+        );
       }
       const plan = await readJson(`lf:plan:${input.runId}`);
-      if (!plan) throw new Error('No plan for this runId; call get-plan first');
+      if (!plan) {
+        throw new PreconditionError('No plan for this runId; call get-plan first.', {
+          nextAction: 'get-plan',
+        });
+      }
 
       // Effective policy for THIS plan: the base policy unless the operator
       // opted into escalation and the bundle's blast radius is HIGH.
@@ -295,9 +311,18 @@ export async function dispatch(payload = {}, context = {}) {
         blastRadius,
         escalation: policy,
       };
-      const signed = signApproval(approval, accountId, Date.now(), {
-        policy: policy.effectivePolicy,
-      });
+      let signed;
+      try {
+        signed = signApproval(approval, accountId, Date.now(), {
+          policy: policy.effectivePolicy,
+        });
+      } catch (error) {
+        // Approval refusals (expired, wrong user, SoD policy) stay strict, but
+        // Rovo gets a typed stop instead of a raw error it could retry forever.
+        throw new PreconditionError(error.message, {
+          nextAction: /accountId/i.test(error.message) ? 'assemble-context' : null,
+        });
+      }
       await saveApproval(signed);
       return {
         ok: true,
@@ -321,7 +346,11 @@ export async function dispatch(payload = {}, context = {}) {
       // plan execution, mirroring get-plan and approve-plan.
       await requireRun(input.runId);
       const plan = await readJson(`lf:plan:${input.runId}`);
-      if (!plan) throw new Error('No plan for this runId; call get-plan first');
+      if (!plan) {
+        throw new PreconditionError('No plan for this runId; call get-plan first.', {
+          nextAction: 'get-plan',
+        });
+      }
       const result = await executePlan({
         runId: input.runId,
         plan,
@@ -535,9 +564,17 @@ export async function dispatch(payload = {}, context = {}) {
       let runId = input?.runId || null;
       if (!runId) {
         const acct = accountIdFrom(payload, context);
-        if (!acct) throw new Error('runId is required for export-ledger');
+        if (!acct) {
+          throw new PreconditionError('runId is required for export-ledger', {
+            nextAction: 'assemble-context',
+          });
+        }
         const stored = parseKvs(await kvs.get(`lf:latestRun:${acct}`));
-        if (!stored) throw new Error('No latest run for the account; assemble a run first');
+        if (!stored) {
+          throw new PreconditionError('No latest run for the account; assemble a run first', {
+            nextAction: 'assemble-context',
+          });
+        }
         runId = stored;
       }
       const result = await exportLedger({ runId });
@@ -599,6 +636,20 @@ export async function dispatch(payload = {}, context = {}) {
       return { ok: true, action: 'seed-synthetic-run', ...(await seedSyntheticRun(input)) };
     default:
       throw new Error(`Unknown action: ${actionKey}`);
+  }
+}
+
+export async function dispatch(payload = {}, context = {}) {
+  const { actionKey, input } = readAction(payload, context);
+  try {
+    return await routeAction({ actionKey, input, payload, context });
+  } catch (error) {
+    // Rovo/MCP gets a typed refusal (with the action that resolves it) so the
+    // agent stops looping on a confirmation it cannot satisfy. UI Kit keeps
+    // the original thrown error because preconditionResult returns null.
+    const failure = preconditionResult(error, { action: actionKey, payload, context });
+    if (failure) return failure;
+    throw error;
   }
 }
 

@@ -60,6 +60,41 @@ export function isRovoActionCall(payload, context) {
 }
 
 /**
+ * A precondition the caller can fix by invoking another action first (for
+ * example: approve-plan needs get-plan to have stored a plan). Carrying the
+ * status and next action on the error lets the dispatcher turn it into a
+ * structured Rovo response without changing the UI Kit throw contract.
+ */
+export class PreconditionError extends Error {
+  constructor(message, { status = 'PRECONDITION_FAILED', nextAction = null } = {}) {
+    super(message);
+    this.name = 'PreconditionError';
+    this.status = status;
+    this.nextAction = nextAction;
+  }
+}
+
+/**
+ * Convert a PreconditionError into the structured result Rovo/MCP needs.
+ *
+ * Returns null when the error is not a precondition or the caller is UI Kit;
+ * in both cases the dispatcher rethrows the original error, so UI Kit behavior
+ * is unchanged. This never decides whether a gate passes: it only shapes the
+ * refusal after the gate has already refused.
+ */
+export function preconditionResult(error, { action, payload, context } = {}) {
+  if (!(error instanceof PreconditionError)) return null;
+  if (!isRovoActionCall(payload, context)) return null;
+  return {
+    ok: false,
+    action,
+    status: error.status,
+    error: error.message,
+    nextAction: error.nextAction,
+  };
+}
+
+/**
  * Build the graceful failure a Rovo action needs when platform identity is
  * missing. Throwing makes the agent retry the same broken call in a loop; a
  * typed `{ ok: false, error }` result lets the conversation explain what is
