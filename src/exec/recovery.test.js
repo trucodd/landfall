@@ -11,6 +11,7 @@ import {
   appendCriteriaSection,
   buildSpecRemoteLink,
   interpretWriteResponse,
+  applyCriteria,
 } from './recovery.js';
 
 test('recovery keys are namespaced and deterministic', () => {
@@ -65,6 +66,19 @@ test('buildSpecRemoteLink uses the shared absolute-URL payload builder', () => {
   assert.throws(
     () => buildSpecRemoteLink({ pageId: '321', title: 'Spec' }),
     /absolute Confluence URL/
+  );
+});
+
+test('applyCriteria still rejects a call without platform identity', async () => {
+  // The dispatcher resolves identity for Rovo and returns a typed failure
+  // before this point; UI Kit keeps this original throw contract.
+  await assert.rejects(
+    () => applyCriteria({ issueKey: 'PAY-247', criteria: ['Given X'] }),
+    /issueKey and context accountId are required/
+  );
+  await assert.rejects(
+    () => applyCriteria({ accountId: 'acct-1', criteria: ['Given X'] }),
+    /issueKey and context accountId are required/
   );
 });
 

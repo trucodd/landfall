@@ -18,6 +18,12 @@ import {
   verifyLedgerChain,
 } from './resolvers/ledger.js';
 import { assembleBundle } from './context/bundle.js';
+import {
+  accountIdFrom,
+  issueKeyFrom,
+  isRovoActionCall,
+  missingIdentityResult,
+} from './context/invocation.js';
 import { evaluate } from './preflight/engine.js';
 import { loadPreflightFacts } from './preflight/facts.js';
 import { normalizePlan } from './preflight/plan.js';
@@ -69,15 +75,6 @@ function readAction(payload, context) {
   };
 }
 
-// The accountId is identity data from the platform, never a caller input [S31].
-function accountIdFrom(payload, context) {
-  return (
-    context?.principal?.accountId ||
-    context?.accountId ||
-    payload?.call?.context?.principal?.accountId
-  );
-}
-
 function parseKvs(value) {
   return typeof value === 'string' ? JSON.parse(value) : value;
 }
@@ -113,7 +110,7 @@ async function loadBundleForPreflight(input, payload, context) {
   const acct = accountIdFrom(payload, context);
   // The issue this invocation is actually about. Jira panel calls always
   // carry it; chat/MCP calls may omit it.
-  const requestedIssueKey = input.issueKey || context?.extension?.issue?.key || null;
+  const requestedIssueKey = issueKeyFrom(input, payload, context) || null;
   const explicitRunId = input.runId || null;
   // `latestRun` is an account-wide pointer. On a fresh issue it can still
   // reference an older - possibly purged - issue, so it is only a fallback.
@@ -172,7 +169,7 @@ export async function dispatch(payload = {}, context = {}) {
     case 'assemble-context': {
       const bundle = await assembleBundle({
         accountId: accountIdFrom(payload, context),
-        issueKey: input.issueKey || context?.extension?.issue?.key,
+        issueKey: issueKeyFrom(input, payload, context),
         issueAri: input.issueAri,
         runId: input.runId,
       });
@@ -188,7 +185,7 @@ export async function dispatch(payload = {}, context = {}) {
       const plan = normalizePlan(input.plan || {});
       const facts = await loadPreflightFacts({
         bundle,
-        issueKey: bundle.issueKey || input.issueKey || context?.extension?.issue?.key,
+        issueKey: bundle.issueKey || issueKeyFrom(input, payload, context),
       });
       const verdict = evaluate({ bundle, facts, plan });
       await kvs.set(
@@ -409,11 +406,11 @@ export async function dispatch(payload = {}, context = {}) {
         try {
           bundle = await assembleBundle({
             accountId: accountIdFrom(payload, context),
-            issueKey: input.issueKey || context?.extension?.issue?.key,
+            issueKey: issueKeyFrom(input, payload, context),
             issueAri: input.issueAri,
           });
         } catch (error) {
-          bundle = { issueKey: input.issueKey || context?.extension?.issue?.key || null, sections: {} };
+          bundle = { issueKey: issueKeyFrom(input, payload, context) || null, sections: {} };
         }
       }
       const draft = draftCriteria({ bundle, verdict });
@@ -476,29 +473,58 @@ export async function dispatch(payload = {}, context = {}) {
     // invoke them from an interactive, consent-bearing conversation. The
     // accountId is read from platform context, never from the input [S31].
     case 'record-decision': {
+      const issueKey = issueKeyFrom(input, payload, context);
+      const accountId = accountIdFrom(payload, context);
+      // A Rovo call must never loop on missing platform identity. Return a
+      // typed failure instead of letting chooseCanonical throw; UI Kit calls
+      // keep their existing resolver behaviour.
+      if (isRovoActionCall(payload, context)) {
+        const failure = missingIdentityResult({
+          action: 'record-decision', issueKey, accountId, payload, context,
+        });
+        if (failure) return failure;
+      }
       const result = await chooseCanonical({
-        issueKey: input.issueKey || context?.extension?.issue?.key,
+        issueKey,
         ari: input.ari,
-        accountId: accountIdFrom(payload, context),
+        accountId,
         runId: input.runId,
       });
       return { ok: result.ok, action: 'record-decision', ...result };
     }
     case 'apply-criteria': {
+      const issueKey = issueKeyFrom(input, payload, context);
+      const accountId = accountIdFrom(payload, context);
+      // Same guard as record-decision: a Rovo-shaped call with no identity is
+      // reported as { ok: false, error } so the agent can explain it and stop.
+      if (isRovoActionCall(payload, context)) {
+        const failure = missingIdentityResult({
+          action: 'apply-criteria', issueKey, accountId, payload, context,
+        });
+        if (failure) return failure;
+      }
       const result = await applyCriteria({
-        issueKey: input.issueKey || context?.extension?.issue?.key,
+        issueKey,
         criteria: input.criteria,
-        accountId: accountIdFrom(payload, context),
+        accountId,
         runId: input.runId,
       });
       return { ok: result.ok, action: 'apply-criteria', ...result };
     }
     case 'link-spec': {
+      const issueKey = issueKeyFrom(input, payload, context);
+      const accountId = accountIdFrom(payload, context);
+      if (isRovoActionCall(payload, context)) {
+        const failure = missingIdentityResult({
+          action: 'link-spec', issueKey, accountId, payload, context,
+        });
+        if (failure) return failure;
+      }
       const result = await linkSpec({
-        issueKey: input.issueKey || context?.extension?.issue?.key,
+        issueKey,
         pageId: input.pageId,
         title: input.title,
-        accountId: accountIdFrom(payload, context),
+        accountId,
         runId: input.runId,
       });
       return { ok: result.ok, action: 'link-spec', ...result };
