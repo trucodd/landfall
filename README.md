@@ -8,11 +8,11 @@ Codegeist 2026 submission: **Apps for Software Teams**, **Best Agents**, **Best 
 
 | Submission link | URL |
 |---|---|
-| Landfall production install | `<INSERT_LANDFALL_PROD_INSTALL_URL>` |
-| Bitbucket companion install | `<INSERT_BITBUCKET_PROD_INSTALL_URL>` |
-| Demo video | `<INSERT_YOUTUBE_DEMO_URL>` |
+| Landfall production install | https://developer.atlassian.com/console/install/a85a52f8-567d-4d1f-9b30-55c1ef8abf21?signature=AYABeH9pAUzuFeRZTtFDz3JyTfkAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB337cKxFRax3w2GJflUU3IwAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDE1QzpZzlu%2BZiawB7wIBEIA7RdzUyP5APddVj7tOv72VwWyB7c12diJPPQ6X8AuL6S7qZBeN3wR1AME40SmyD0eVbm%2FlDkDyGk3SalkAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHVNWBuT7EU2eSCKvT6OVPrAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMOCwMSHsHaBs%2BNFhxAgEQgDuk7I88jrIvCFdGSSzyE6KtEPskQ89G04BFmLqMAMwNi5CD2CnkfDTTp5KO8JqfqYVwkD053CzjHn6JkgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAVggQ%2BA9EvU6OO6MdH3sZ8QAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAw9Gb91Ma7j7eirM%2BwCARCAOwj0DN2LYmtbLjBBJuF%2F0hEOUlcmPtDQXcKu8a148TEXtZren%2F2WzKA6GtI%2FWw7YoqvCLhfrVGoNBP3lAgAAAAAMAAAQAAAAAAAAAAAAAAAAADFv%2BEQyx4%2Fgez6PDh1zNhD%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIjmc3njfoDDq5WzRognWRjVHP4zeAOQXD5Gp05q2hQYOQfyw1lmRALPJ2c44C69cbrvQhWAQ%2FNUcyCHaQnWf%2FBFYc%3D&product=confluence&product=jira |
+| Bitbucket companion install | https://developer.atlassian.com/console/install/03e90faf-33a9-4bb8-b418-40bbe190b936?signature=AYABeMRo0KfcgcoCblpBaVC8c9sAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLGVfiKe%2BFPl5pYgD2An%2BnQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDAdp%2BNc0tlDPRHKV3QIBEIA76PBCNdaUFfTfahwcaifK4%2BY7ZtNBcjQvYxZfKvPHvRZuH%2FW799mv6lH5exzrjER37yDuOnZIa6adPHoAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHTLf5IPpngHz64%2BCDsVVBiAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMe%2BArTHs4nXp7pW4AAgEQgDu94RUbD9MD%2FWm3rht%2Fq969eDa24rhp2MsatQ7%2F5Bh5zZ44pSWE%2F7JxmbTVaCfjcys4K1%2Fo3%2BZlIZWySgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAfxySNZQB7e0ouTspIQWZJ8AAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAy%2FaesQO6qAMyMx39ACARCAOyTRKCKJ5g858NwSd%2BuK60rxcYq0u%2BdQwqAfiXgDGe4FT8foFZkYhq3tyWFplEYULsrosc7yiieVG2XjAgAAAAAMAAAQAAAAAAAAAAAAAAAAAC9rHTN64cBD9iyTdTL9Adn%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADI2GMC5X00m5i3a6dVIciAzF4BwHTRf7MPXin0BOr8l6fGDEcdB0bEYKJCk4i47TaToO4P1hKGr4L5WSLpHys%2FkZqg%3D&product=bitbucket |
+| Demo video | https://drive.google.com/file/d/1lUheBHr3CANif2r1M8JCw4w6u_VrGsSY/view?usp=sharing |
 
-Companion repo: `<INSERT_LANDFALL_BITBUCKET_GITHUB_URL>`
+Companion repo: https://github.com/trucodd/landfall-bitbucket
 
 ## Positioning: Mode A (submitted build)
 
@@ -131,8 +131,8 @@ Current checkout:
 
 | Check | Result |
 |---|---|
-| `npm test` on `landfall` | **164/164** tests passing |
-| `npm test` on `landfall-bitbucket` | **32/32** tests passing |
+| `npm test` on `landfall` | **180/180** tests passing |
+| `npm test` on `landfall-bitbucket` | **37/37** tests passing |
 | `npm run lint` on `landfall` | Clean |
 | `forge lint` on both apps | No issues found |
 | SQL DDL | Only `v001`-`v005` (three tables, two indexes); later features are zero-DDL |
