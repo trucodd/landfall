@@ -28,6 +28,12 @@ export const SIGNATURE_HEADER = 'x-landfall-signature';
 export const BRIDGE_TIMEOUT_MS = 8000;
 
 const SUPPORTED_ACTIONS = new Set([
+  // Read: a small repository summary (default branch, branch names, open
+  // pull requests) used by the context bundle. Reads go through the same
+  // signed bridge because the scope boundary is about Bitbucket itself, not
+  // about the HTTP verb.
+  'get-context',
+  // Writes: the two forward plan steps and their rollback inverses.
   'create-branch',
   'delete-branch',
   'create-pr-draft',

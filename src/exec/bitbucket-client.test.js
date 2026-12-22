@@ -57,6 +57,38 @@ test('the signature is the raw hex HMAC of the exact serialized body', async () 
   assert.equal(result.branch, 'feature/landfall-land');
 });
 
+test('get-context is a supported read action on the same signed bridge', async () => {
+  let seen = null;
+  const result = await callBitbucketBridge('get-context', {}, {
+    loadConfig: async () => CONFIG,
+    fetchImpl: async (url, init) => {
+      seen = { url, init };
+      return okResponse({
+        ok: true,
+        repo: 'workspace/repo',
+        defaultBranch: 'main',
+        branches: ['main', 'feature/x'],
+        pullRequests: [{ id: 7, state: 'OPEN' }],
+      });
+    },
+  });
+
+  // A read uses the identical signing contract as a write.
+  const expected = crypto.createHmac('sha256', SECRET)
+    .update(seen.init.body, 'utf8')
+    .digest('hex');
+  assert.equal(seen.init.headers[SIGNATURE_HEADER], expected);
+
+  const body = JSON.parse(seen.init.body);
+  assert.equal(body.action, 'get-context');
+  assert.equal(body.workspace, 'workspace');
+  assert.equal(body.repo, 'repo');
+
+  assert.equal(result.ok, true);
+  assert.equal(result.body.defaultBranch, 'main');
+  assert.deepEqual(result.body.branches, ['main', 'feature/x']);
+});
+
 test('body builder never lets callers override the action or repository', () => {
   const body = JSON.parse(buildBridgeBody(
     'decline-pr',

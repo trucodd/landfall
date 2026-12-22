@@ -8,6 +8,7 @@ import {
   isCanonicalOverride,
   classifyAuthority,
 } from './conflict.js';
+import { fetchBitbucketContext } from './bitbucket.js';
 import { parseReviewedAt } from '../preflight/freshness.js';
 
 const EMPTY_SECTIONS = {
@@ -152,6 +153,10 @@ export async function assembleBundle({
   }
 
   const policy = await checkDataPolicies();
+  // Bitbucket context comes from the signed companion bridge, not from the
+  // Teamwork Graph. It never blocks: without a companion it is simply absent,
+  // and a failed read is reported as an unverified INFO finding below.
+  const bitbucket = await fetchBitbucketContext();
   const sections = { ...EMPTY_SECTIONS, ...graph.sections };
   const sources = [...(graph.sources || [])];
 
@@ -205,6 +210,18 @@ export async function assembleBundle({
 
   findings.push(policy);
 
+  if (bitbucket.configured && bitbucket.unverified) {
+    // Only warn when Bitbucket was expected. A Jira-only install stays quiet.
+    findings.push({
+      check: 'BB_CONTEXT_UNAVAILABLE',
+      severity: 'INFO',
+      points: 0,
+      evidence: bitbucket.repo ? [`bitbucket:${bitbucket.repo}`] : [],
+      summary: bitbucket.reason || 'Bitbucket context could not be fully read',
+      unverified: true,
+    });
+  }
+
   if (canonicalOverride) {
     findings.push({
       check: 'CANONICAL_SOURCE',
@@ -228,9 +245,13 @@ export async function assembleBundle({
     issueAri: issueAri || null,
     sections,
     sources,
+    // Bitbucket lives beside `sections` on purpose: sections come from the
+    // graph and are compared run-to-run by lostSectionFinding(), while this
+    // is a companion-bridge summary with its own configured/unverified shape.
+    bitbucket,
     pageCount: graph.pages,
     empty: graph.empty && sections.specs.length === 0,
-    unverified: Boolean(graph.unverified || policy.unverified || loss),
+    unverified: Boolean(graph.unverified || policy.unverified || loss || bitbucket.unverified),
     conflict,
     canonical: canonicalOverride ? findings.find((item) => item.check === 'CANONICAL_SOURCE').canonical : null,
     findings,

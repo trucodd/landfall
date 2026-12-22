@@ -30,7 +30,7 @@ Mode A is the submitted build because:
 
 ### 1. Context and deterministic pre-flight
 
-- `assemble-context` (GET) builds the context bundle from the persisted Teamwork Graph query, runs the data-policy pre-check, and falls back to Jira remote links when the graph returns no specs.
+- `assemble-context` (GET) builds the context bundle from the persisted Teamwork Graph query, runs the data-policy pre-check, falls back to Jira remote links when the graph returns no specs, and - when the Bitbucket companion is connected - adds a bounded Bitbucket summary (default branch, branch names, open pull requests) through the signed bridge. Bitbucket context is optional: a failed read is an `INFO` finding marked unverified, never a blocked run.
 - `preflight-check` (GET) runs the pure engine in `src/preflight/engine.js`: no SDK, network or clock access. Hard gates cover blocked dependencies, missing spec, spec conflict, missing acceptance criteria, unverified Jira write permission, the 10-write / 3-product budget, irreversible risk, organisation data-policy blocks and context loss.
 - Bands: `GO` at 85+, `CONDITIONAL GO` at 70-84, and `STOP` below 70 or on any hard gate. `STOP` is the UI label for the engine's `NO_GO` band.
 - Deductions are itemised with evidence (for example, a stale spec is -20 and each elevated-risk write is -10).
